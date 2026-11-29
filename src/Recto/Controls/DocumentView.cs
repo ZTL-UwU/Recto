@@ -220,6 +220,8 @@ public sealed partial class DocumentView : UserControl
     // ---------------------------------------------------------------- public surface
 
     public event EventHandler? CurrentPageChanged;
+    /// <summary>Raised once a page in view has shown after <see cref="SetDocument"/>, for work that can wait for it.</summary>
+    public event EventHandler? FirstPageShown;
     public event EventHandler? ZoomChanged;
     public event EventHandler? ViewSettingsChanged;
     public event EventHandler? SelectionChanged;
@@ -233,6 +235,10 @@ public sealed partial class DocumentView : UserControl
     public PdfDocument? Document => _document;
     public int CurrentPage => _currentPage;
     public double Zoom => _pendingZoom ?? _scroller.ZoomFactor;
+    /// <summary>The size of the view in DIPs, not counting its scroll bars.</summary>
+    public Size ViewportSize => new(_scroller.ViewportWidth, _scroller.ViewportHeight);
+    /// <summary>No page in view has shown since <see cref="SetDocument"/>.</summary>
+    private bool _awaitingFirstPage;
     public ZoomMode ZoomMode => _zoomMode;
     public int PageRotation => _rotation;
     public bool IsContinuous => _continuous;
@@ -269,6 +275,7 @@ public sealed partial class DocumentView : UserControl
         _currentHit = null;
         ClearSelection();
         _document = document;
+        _awaitingFirstPage = document is not null;
         _currentPage = 0;
         _currentRow = 0;
         _rotation = 0;
@@ -290,12 +297,16 @@ public sealed partial class DocumentView : UserControl
         int page = Math.Clamp(restore?.Page ?? 0, 0, Math.Max(0, document.PageCount - 1));
         _currentPage = page;
         UpdateAutomationName();
-        Relayout();
+        // Pages are realized once the zoom mode has set the zoom: at the zoom the last document had, the first page
+        // would be rendered for nothing, holding up the one that's shown.
+        Relayout(realize: false);
         UpdateLayout();
         if (_zoomMode == ZoomMode.Custom) SetZoom(restore?.Zoom ?? 1, keepMode: true);
         else ApplyZoomMode();
         GoToPage(page);
         UpdateRealization(true);
+        // Rendered ahead for a page that isn't in view after all.
+        document.DiscardRenderAhead();
     }
 
     public void SetContinuous(bool value)
@@ -723,8 +734,9 @@ public sealed partial class DocumentView : UserControl
     // ---------------------------------------------------------------- layout
 
     // Space around the pages (in 100% layout DIPs, so it scales with zoom).
-    private double SideMargin => _presentation ? 0 : 48;
-    private double TopMargin => _presentation ? 0 : 28;
+    public const double PageMargin = 48, PageTopMargin = 28;
+    private double SideMargin => _presentation ? 0 : PageMargin;
+    private double TopMargin => _presentation ? 0 : PageTopMargin;
     private double Spacing => _presentation ? 0 : 14;
 
     /// <summary>A page shown on its own sits in the middle of the view when it's smaller than it.</summary>
@@ -779,7 +791,7 @@ public sealed partial class DocumentView : UserControl
         return page == 0 ? 0 : (page + 1) / 2;
     }
 
-    private void Relayout()
+    private void Relayout(bool realize = true)
     {
         if (_document is null)
         {
@@ -846,7 +858,7 @@ public sealed partial class DocumentView : UserControl
             UpdateOverlay(index);
         }
         // In paged modes the scroll offset often stays the same, so no ViewChanged will follow.
-        UpdateRealization(true);
+        if (realize) UpdateRealization(true);
         PlaceOverlays();
     }
 
@@ -1042,6 +1054,12 @@ public sealed partial class DocumentView : UserControl
                 // before PDFium gets to them, and their text would only hold up the pages that stay.
                 int page = index;
                 view.Rendered += (_, _) => EnsureText(page);
+                view.Shown += (_, _) =>
+                {
+                    if (!_awaitingFirstPage || !IsInView(page)) return;
+                    _awaitingFirstPage = false;
+                    FirstPageShown?.Invoke(this, EventArgs.Empty);
+                };
                 UpdateOverlay(index);
             }
             var rect = _pageRects[index];

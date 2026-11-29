@@ -37,9 +37,9 @@ internal sealed partial class PageView : Canvas
 {
     /// <summary>In device pixels.</summary>
     public const int TileSize = 512;
-    private const double MaxFullPagePixels = 6_000_000;
+    internal const double MaxFullPagePixels = 6_000_000;
     private const double LowResPixels = 1_500_000;
-    private const double MaxBitmapSide = 8192;
+    internal const double MaxBitmapSide = 8192;
     /// <summary>Most tiles rendered by one PDFium pass: 64 tiles of 512 px is 16 MP, about two 4K screens.</summary>
     private const int MaxTilesPerBatch = 64;
 
@@ -108,6 +108,8 @@ internal sealed partial class PageView : Canvas
     }
     /// <summary>Raised when PDFium has drawn the page, so work for it that can wait (its text) can start.</summary>
     public event EventHandler? Rendered;
+    /// <summary>Raised when a bitmap of the page shows, even a blurry one.</summary>
+    public event EventHandler? Shown;
 
     // Windows 11 card look: rounded corners and an outside hairline in CardStrokeColorDefault, no
     // shadow. Sizes are in screen DIPs and are rescaled to cancel out zoom.
@@ -511,10 +513,16 @@ internal sealed partial class PageView : Canvas
         // Under tiles, a page that already shows a bitmap only needs this one where tiles are missing, so it waits
         // for the tiles in view: queued first, it would hold them up on every zoom.
         bool standIn = _tiled && _base.Source is not null && _baseVersion == version;
+        // A page rendered at startup, before the view was there, at the scale it was expected to want. Near enough, it's
+        // the one; otherwise it stands in until this one is ready.
+        var ahead = _leftOut is null ? _document.TakeRenderAhead(PageIndex, PageRotation, inverted) : null;
+        bool useAhead = ahead is not null && Math.Abs(ahead.Scale - scale) / scale <= 0.02;
+        if (ahead is not null && !useAhead) ShowRenderAhead(ahead, version);
         try
         {
-            using var buffer = await _document.RenderAsync(PageIndex, scale, PageRotation, region, inverted,
-                isVisible && !standIn ? WorkPriority.Visible : WorkPriority.Normal, cts.Token, without: _leftOut);
+            using var buffer = await (useAhead ? ahead!.Render : _document.RenderAsync(PageIndex, scale, PageRotation, region, inverted,
+                isVisible && !standIn ? WorkPriority.Visible : WorkPriority.Normal, cts.Token, without: _leftOut));
+            if (useAhead) scale = ahead!.Scale;
             if (cts.IsCancellationRequested || version != _version) return;
             if (buffer is null)
             {
@@ -558,6 +566,27 @@ internal sealed partial class PageView : Canvas
         }
     }
 
+    /// <summary>Shows a page rendered ahead at another scale, stretched, until the bitmap at the right one is up.</summary>
+    private async void ShowRenderAhead(PdfDocument.RenderedAhead ahead, int version)
+    {
+        try
+        {
+            using var buffer = await ahead.Render;
+            if (buffer is null || version != _version || _base.Source is not null) return;
+            var source = await ToSourceAsync(buffer);
+            if (version != _version || _base.Source is not null || PageRotation != ahead.Rotation || _renderedInverted != ahead.Invert)
+            {
+                source.Dispose();
+                return;
+            }
+            ShowBase(source, buffer.Width * LayoutScale / ahead.Scale, buffer.Height * LayoutScale / ahead.Scale, version, ahead.Scale);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or InvalidDataException or COMException)
+        {
+            // The bitmap at the right scale is on its way anyway.
+        }
+    }
+
     private void ShowBase(SoftwareBitmapSource source, double width, double height, int version, double scale)
     {
         _base.Width = width;
@@ -570,6 +599,7 @@ internal sealed partial class PageView : Canvas
         // Tiles on an untiled page were only left up until this arrived.
         if (!_tiled) ClearTiles();
         OnRedrawn();
+        Shown?.Invoke(this, EventArgs.Empty);
     }
 
     private async void RenderTiles(TileBatch batch, double pxPerPoint, double pixelScale, bool inverted, int maxW, int maxH, WorkPriority priority)

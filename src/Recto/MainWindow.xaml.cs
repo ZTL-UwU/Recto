@@ -33,8 +33,16 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _reloadDebounce;
     private readonly DispatcherQueueTimer _hintTimer;
     private readonly DispatcherQueueTimer _thumbnailSyncThrottle;
+    /// <summary>Fills the sidebar in case the first page takes a while to show (see <see cref="FillSidebar"/>).</summary>
+    private readonly DispatcherQueueTimer _sidebarTimer;
+    /// <summary>The document whose sidebar is still to be filled, and whether to save its start page thumbnail then.</summary>
+    private (PdfDocument Document, bool SaveThumbnail)? _sidebarToFill;
+    /// <summary>The start page's list of recent documents has changed since it was last shown.</summary>
+    private bool _recentStale = true;
     private bool _thumbnailSyncPending;
     private readonly TaskCompletionSource _loaded = new();
+    /// <summary>Completes once the window has drawn its first frame, see <see cref="OpenAsync"/>.</summary>
+    private readonly TaskCompletionSource _firstFrame = new();
     private readonly SearchItemCollection _searchItems = new();
     private readonly ObservableCollection<AnnotationItem> _annotationItems = [];
     private readonly Dictionary<int, PdfAnnotation[]> _annotations = [];
@@ -154,6 +162,11 @@ public sealed partial class MainWindow : Window
         _thumbnailSyncThrottle.IsRepeating = false;
         _thumbnailSyncThrottle.Tick += OnThumbnailSyncThrottleTick;
 
+        _sidebarTimer = DispatcherQueue.CreateTimer();
+        _sidebarTimer.Interval = TimeSpan.FromMilliseconds(250);
+        _sidebarTimer.IsRepeating = false;
+        _sidebarTimer.Tick += (_, _) => FillSidebar();
+
         SearchResultList.ItemsSource = _searchItems;
         AnnotationList.ItemsSource = _annotationItems;
         RecentGrid.ItemsSource = _recentMatches;
@@ -174,17 +187,21 @@ public sealed partial class MainWindow : Window
         Viewer.AnnotationsChanged += (_, page) => OnAnnotationsChanged(page);
         Viewer.EditFailed += (_, message) => ShowMessage(Strings.Get("AnnotationsChangeFailedTitle"), message, InfoBarSeverity.Error);
         Viewer.SearchRequested += async (_, _) => await SearchForSelectionAsync();
+        Viewer.FirstPageShown += (_, _) => OnFirstPageShown();
         SetupAnnotateBar();
 
-        // The mouse back button leaves Settings, as in other apps.
-        SettingsView.PointerPressed += (_, e) =>
+        Root.Loaded += (_, _) =>
         {
-            if (!e.GetCurrentPoint(SettingsView).Properties.IsXButton1Pressed) return;
-            CloseSettings();
-            e.Handled = true;
+            // The first frame comes right after; what waits for it carries on once it's drawn.
+            void OnRendering(object? sender, object e)
+            {
+                CompositionTarget.Rendering -= OnRendering;
+                DispatcherQueue.TryEnqueue(() => _firstFrame.TrySetResult());
+            }
+            CompositionTarget.Rendering += OnRendering;
+            _loaded.TrySetResult();
+            RefreshRecentIfShown();
         };
-
-        Root.Loaded += (_, _) => _loaded.TrySetResult();
         SearchBox.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnSearchKeyDown), true);
         RecentSearchBox.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnRecentSearchKeyDown), true);
         // Once the results list is scrolled, results listed after that leave it where it is.
@@ -193,12 +210,17 @@ public sealed partial class MainWindow : Window
         SearchResultList.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => _searchResultAtTop = false), true);
         SetupAccelerators();
         // AppState is static: unsubscribed in OnWindowClosed, or it would keep every closed window alive.
-        _recentChanged = (_, _) => DispatcherQueue.TryEnqueue(RefreshRecent);
+        _recentChanged = (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            _recentStale = true;
+            RefreshRecentIfShown();
+        });
         AppState.RecentChanged += _recentChanged;
         // Dialogs is static too: unsubscribed in OnWindowClosed as well.
         _dialogQueueChanged = (_, _) => UpdateDialogWait();
         Dialogs.QueueChanged += _dialogQueueChanged;
-        RefreshRecent();
+        // The recent documents are listed once the window has loaded, if it shows the start page then: most windows
+        // open a document straight away.
         UpdateChrome();
         ApplyTheme();
     }
@@ -257,6 +279,10 @@ public sealed partial class MainWindow : Window
         try
         {
             await _loaded.Task;
+            // A new window stays blank for a while after its first frame, which is when Windows sets up showing it. The
+            // document waits for that frame, so that this happens while it's laid out and its page drawn, not after.
+            // Not for long, in case it doesn't draw (it may have started minimized).
+            await Task.WhenAny(_firstFrame.Task, Task.Delay(100));
             if (!File.Exists(path))
             {
                 ShowMessage(Strings.Get("FileNotFoundTitle"), Strings.Format("FileNotFoundMessage", Path.GetFileName(path)), InfoBarSeverity.Warning);
@@ -345,7 +371,9 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            return (await PdfDocument.OpenAsync(path, password), password);
+            // Without a password, the file may have been opened already, at startup.
+            var opening = (password is null ? Program.TakePreopened(path) : null) ?? PdfDocument.OpenAsync(path, password);
+            return (await opening, password);
         }
         catch (PdfPasswordException ex)
         {
@@ -420,16 +448,61 @@ public sealed partial class MainWindow : Window
         UpdateChrome();
         UpdateTitle();
         UpdateZoomText();
-        BuildThumbnails();
-        LoadOutline();
-        LoadAttachments();
+        // The sidebar is filled once the page shows, which it would otherwise hold up; until then, it's empty.
+        ClearThumbnails();
+        ClearOutline();
+        ClearAttachments();
+        _sidebarToFill = (document, remember && !encrypted);
+        _sidebarTimer.Stop();
+        _sidebarTimer.Start();
         _annotations.Clear();
         _annotationItems.Clear();
         _annotationsScanned = false;
-        SelectSidebarTab(AppState.Preferences.SidebarPage);
         WatchFile(document);
-        if (remember && !encrypted) _ = SaveRecentThumbnailAsync(document);
         Viewer.Focus(FocusState.Programmatic);
+    }
+
+    private void OnFirstPageShown()
+    {
+        // Once the frame with the page in it has been drawn.
+        void OnRendering(object? sender, object e)
+        {
+            CompositionTarget.Rendering -= OnRendering;
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, FillSidebar);
+        }
+        CompositionTarget.Rendering += OnRendering;
+    }
+
+    /// <summary>Fills the sidebar for the document <see cref="ShowDocument"/> showed, and does the rest that could wait for its page.</summary>
+    private void FillSidebar()
+    {
+        _sidebarTimer.Stop();
+        if (_sidebarToFill is not { } fill) return;
+        _sidebarToFill = null;
+        if (fill.Document != _document) return;
+        BuildThumbnails();
+        LoadOutline();
+        LoadAttachments();
+        SelectSidebarTab(AppState.Preferences.SidebarPage);
+        if (fill.SaveThumbnail) _ = SaveRecentThumbnailAsync(fill.Document);
+        if (RememberViewSize()) AppState.Save();
+    }
+
+    /// <summary>
+    /// Remembers the size of the document view, for <see cref="StartupRender"/> next time. False if it was already
+    /// remembered, or the view isn't showing as it usually does.
+    /// </summary>
+    private bool RememberViewSize()
+    {
+        if (_document is null || _fullscreen || _presenting || _settingsOpen || Root.XamlRoot is not { } root) return false;
+        var size = Viewer.ViewportSize;
+        if (size.Width <= 0 || size.Height <= 0) return false;
+        double sidebar = _sidebarOpen ? SidebarColumn.Width.Value : 0;
+        var prefs = AppState.Preferences;
+        if (prefs.LastView is { } last && Math.Abs(last.Width - size.Width) < 0.5 && Math.Abs(last.Height - size.Height) < 0.5
+            && Math.Abs(last.SidebarWidth - sidebar) < 0.5 && last.RasterizationScale == root.RasterizationScale) return false;
+        prefs.LastView = new ViewSize { Width = size.Width, Height = size.Height, SidebarWidth = sidebar, RasterizationScale = root.RasterizationScale };
+        return true;
     }
 
     public async void CloseDocument()
@@ -456,15 +529,17 @@ public sealed partial class MainWindow : Window
         _entry = null;
         Viewer.SetDocument(null);
         ReleaseDocument(document);
+        _sidebarToFill = null;
         ClearThumbnails();
         OutlineTree.RootNodes.Clear();
         AttachmentList.ItemsSource = null;
         if (Notification.IsOpen && Notification.Title == BlockedAttachmentTitle) Notification.IsOpen = false;
         _annotationItems.Clear();
+        // The start page shows the document's new place in the list, and its picture.
+        _recentStale = true;
         ShowCurrentView();
         UpdateChrome();
         UpdateTitle();
-        RefreshRecent();
     }
 
     /// <summary>Also tells the message apart, to take it down once a reload works.</summary>
@@ -824,6 +899,7 @@ public sealed partial class MainWindow : Window
             prefs.WindowWidth = (int)(AppWindow.Size.Width / scale);
             prefs.WindowHeight = (int)(AppWindow.Size.Height / scale);
         }
+        RememberViewSize();
         AppState.Save();
     }
 
@@ -1066,13 +1142,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>The user's chosen width, or by default just wide enough for the page thumbnails.</summary>
-    private double SidebarWidth()
-    {
-        if (AppState.Preferences.SidebarWidthOverride is { } width) return Math.Clamp(width, 150, 520);
-        double thumbnail = _document is { PageCount: > 0 } document ? ThumbnailSizes(document.PageSizes, _thumbnailRotation).Max(s => s.Width) : ThumbnailWidth * 0.82;
-        // Item padding (10 on each side) plus a roomy gutter on each side of the list.
-        return Math.Clamp(thumbnail + 20 + 2 * 28, 150, 520);
-    }
+    private double SidebarWidth() => SidebarLayout.Width(_document?.PageSizes, _thumbnailRotation);
 
     private void SelectSidebarTab(int index)
     {
@@ -1101,7 +1171,6 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- thumbnails
 
-    private const double ThumbnailWidth = 128;
     private int _thumbnailRotation;
     private bool _thumbnailInverted;
 
@@ -1112,7 +1181,7 @@ public sealed partial class MainWindow : Window
         _thumbnailRotation = Viewer.PageRotation;
         _thumbnailInverted = Viewer.IsInverted;
         var paper = new SolidColorBrush(_thumbnailInverted ? Windows.UI.Color.FromArgb(255, 30, 30, 30) : Colors.White);
-        var sizes = ThumbnailSizes(_document.PageSizes, _thumbnailRotation);
+        var sizes = SidebarLayout.ThumbnailSizes(_document.PageSizes, _thumbnailRotation);
         _thumbnails = Enumerable.Range(0, _document.PageCount).Select(i =>
         {
             var (width, height) = sizes[i];
@@ -1144,26 +1213,6 @@ public sealed partial class MainWindow : Window
         var old = item.Image;
         item.Image = image;
         (old as IDisposable)?.Dispose();
-    }
-
-    /// <summary>
-    /// One scale for every page, so mixed page sizes keep their proportions: portrait pages would
-    /// be <see cref="ThumbnailWidth"/> * 0.82 wide and landscape ones <see cref="ThumbnailWidth"/>,
-    /// and whichever page needs the smallest scale for that sets it for all.
-    /// </summary>
-    private static (double Width, double Height)[] ThumbnailSizes(IReadOnlyList<Windows.Foundation.Size> sizes, int rotation)
-    {
-        if (sizes.Count == 0) return [];
-        bool swap = rotation is 90 or 270;
-        var pages = sizes.Select(s => swap ? (W: s.Height, H: s.Width) : (W: s.Width, H: s.Height)).ToArray();
-        double scale = pages.Min(p => (p.W >= p.H ? ThumbnailWidth : ThumbnailWidth * 0.82) / p.W);
-        return pages.Select(p =>
-        {
-            // One giant page shouldn't shrink the rest to specks.
-            double k = Math.Max(scale, ThumbnailWidth * 0.25 / Math.Max(p.W, p.H));
-            // Extremely long or thin pages get a cropped thumbnail rather than a giant bitmap.
-            return (Math.Max(4, Math.Round(p.W * k)), Math.Clamp(Math.Round(p.H * k), 4, ThumbnailWidth * 3));
-        }).ToArray();
     }
 
     private void OnThumbnailContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
@@ -1271,11 +1320,16 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- outline
 
-    private async void LoadOutline()
+    private void ClearOutline()
     {
         OutlineTree.RootNodes.Clear();
         _hasOutline = false;
         OutlineTab.Visibility = Visibility.Collapsed;
+    }
+
+    private async void LoadOutline()
+    {
+        ClearOutline();
         if (_document is null) return;
         var document = _document;
         try
@@ -1391,11 +1445,16 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- attachments
 
-    private async void LoadAttachments()
+    private void ClearAttachments()
     {
         AttachmentList.ItemsSource = null;
         _hasAttachments = false;
         AttachmentsTab.Visibility = Visibility.Collapsed;
+    }
+
+    private async void LoadAttachments()
+    {
+        ClearAttachments();
         if (_document is null) return;
         var document = _document;
         try
@@ -2023,6 +2082,17 @@ public sealed partial class MainWindow : Window
         if (_fullscreen) SetFullscreen(false);
         Viewer.StopMiddleScroll();
         _settingsOpen = true;
+        if (SettingsView is null)
+        {
+            Root.FindName(nameof(SettingsView));
+            // The mouse back button leaves Settings, as in other apps.
+            SettingsView!.PointerPressed += (_, e) =>
+            {
+                if (!e.GetCurrentPoint(SettingsView).Properties.IsXButton1Pressed) return;
+                CloseSettings();
+                e.Handled = true;
+            };
+        }
         SettingsView.Refresh();
         ShowCurrentView();
         UpdateChrome();
@@ -2045,9 +2115,11 @@ public sealed partial class MainWindow : Window
     /// <summary>Shows Settings if it's open, otherwise the document or the start page.</summary>
     private void ShowCurrentView()
     {
-        SettingsView.Visibility = _settingsOpen ? Visibility.Visible : Visibility.Collapsed;
+        // Not loaded until Settings first opens.
+        if (SettingsView is not null) SettingsView.Visibility = _settingsOpen ? Visibility.Visible : Visibility.Collapsed;
         StartView.Visibility = !_settingsOpen && _document is null && !_hideStartPage ? Visibility.Visible : Visibility.Collapsed;
         DocumentLayout.Visibility = !_settingsOpen && _document is not null ? Visibility.Visible : Visibility.Collapsed;
+        RefreshRecentIfShown();
     }
 
     // ================================================================ full screen & presentation
@@ -2099,8 +2171,14 @@ public sealed partial class MainWindow : Window
 
     // ================================================================ recent documents
 
+    private void RefreshRecentIfShown()
+    {
+        if (_recentStale && StartView.Visibility == Visibility.Visible) RefreshRecent();
+    }
+
     private void RefreshRecent()
     {
+        _recentStale = false;
         var recent = AppState.Preferences.RememberRecent ? AppState.Recent : [];
         _recentItems = recent.Select(r => new RecentItem(r)).ToList();
         bool any = _recentItems.Count > 0;

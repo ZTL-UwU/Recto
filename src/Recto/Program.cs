@@ -1,4 +1,5 @@
 using System.Globalization;
+using Recto.Pdf;
 using Recto.Services;
 
 namespace Recto;
@@ -42,7 +43,33 @@ public static class Program
         // it's the old process, still sending a print job, carry on alone too: it would show them in the old language.
         if (!IsPrimary && RestartedFrom is null && SingleInstance.TryForward(StartupFiles)) return;
         Languages.Initialize();
+        // Opening the first file doesn't need a window, so it's done while XAML starts.
+        if (StartupFiles.Count > 0) _preopened = (StartupFiles[0], PreopenAsync(StartupFiles[0]));
         XamlGeneratedProgram.XamlGeneratedMain();
+    }
+
+    private static (string Path, Task<PdfDocument> Document)? _preopened;
+
+    /// <summary>
+    /// Opens <paramref name="path"/> and gets the page it'll show ready, which for a heavy page takes a while, so that's
+    /// done by the time the window wants to show it.
+    /// </summary>
+    private static async Task<PdfDocument> PreopenAsync(string path)
+    {
+        var document = await PdfDocument.OpenAsync(path).ConfigureAwait(false);
+        Controls.StartupRender.Start(document);
+        return document;
+    }
+
+    /// <summary>
+    /// The document <see cref="Main"/> started opening if it was for <paramref name="path"/>, for the caller to own.
+    /// Only the first caller gets it.
+    /// </summary>
+    internal static Task<PdfDocument>? TakePreopened(string path)
+    {
+        if (_preopened is not { } preopened || !string.Equals(preopened.Path, path, StringComparison.OrdinalIgnoreCase)) return null;
+        _preopened = null;
+        return preopened.Document;
     }
 
     /// <summary>Waits for process <paramref name="pid"/> to exit. False if it's still running after <paramref name="timeout"/>.</summary>

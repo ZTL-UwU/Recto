@@ -62,7 +62,7 @@ public sealed partial class RecentItem(RecentDocument entry) : ObservableItem
 public sealed partial class ThumbnailItem : ObservableItem
 {
     private ImageSource? _image;
-    private Brush _paper = new SolidColorBrush(Colors.White);
+    private Brush _paper = null!;
     private bool _isCurrent;
 
     public required int Index { get; init; }
@@ -77,7 +77,8 @@ public sealed partial class ThumbnailItem : ObservableItem
         set => Set(ref _image, value);
     }
 
-    public Brush Paper
+    /// <summary>One brush shared by every thumbnail, not one each.</summary>
+    public required Brush Paper
     {
         get => _paper;
         set => Set(ref _paper, value);
