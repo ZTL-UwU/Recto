@@ -18,15 +18,4 @@
          build leaves in these would otherwise be compiled in a second time. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
   </PropertyGroup>
-  <!-- Older .NET 10 SDKs bundle a runtime/ILCompiler with GHSA-p3jp-9v83-76w9 (< 10.0.14);
-       pull patched 10.0 packs when the installed SDK's bundled ones are older. -->
-  <Target Name="UsePatchedDotNetRuntime" BeforeTargets="ProcessFrameworkReferences"
-          Condition="'$(BundledNETCoreAppPackageVersion)' != '' and $([MSBuild]::VersionLessThan('$(BundledNETCoreAppPackageVersion)', '10.0.15'))">
-    <ItemGroup>
-      <KnownFrameworkReference Update="Microsoft.NETCore.App" Condition="'%(TargetFramework)' == 'net10.0'" LatestRuntimeFrameworkVersion="10.0.15" />
-      <KnownRuntimePack Update="Microsoft.NETCore.App" Condition="'%(TargetFramework)' == 'net10.0'" LatestRuntimeFrameworkVersion="10.0.15" />
-      <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" Condition="'%(TargetFramework)' == 'net10.0'" ILCompilerPackVersion="10.0.15" />
-      <KnownAppHostPack Update="Microsoft.NETCore.App" Condition="'%(TargetFramework)' == 'net10.0'" AppHostPackVersion="10.0.15" />
-    </ItemGroup>
-  </Target>
 </Project>
