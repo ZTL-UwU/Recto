@@ -276,6 +276,24 @@
   <data name="CornersToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>Coins de page arrondis</value>
   </data>
+  <data name="MouseHeader.Text" xml:space="preserve">
+    <value>Souris</value>
+  </data>
+  <data name="MiddleButtonCard.Description" xml:space="preserve">
+    <value>Ce que fait le bouton du milieu de la souris dans un document.</value>
+  </data>
+  <data name="MiddleButtonCard.Header" xml:space="preserve">
+    <value>Comportement du bouton du milieu</value>
+  </data>
+  <data name="MiddleButtonBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Comportement du bouton du milieu</value>
+  </data>
+  <data name="MiddleButtonScroll" xml:space="preserve">
+    <value>Défiler vers le pointeur</value>
+  </data>
+  <data name="MiddleButtonDrag" xml:space="preserve">
+    <value>Faire glisser la page</value>
+  </data>
   <data name="SearchHeader.Text" xml:space="preserve">
     <value>Recherche</value>
   </data>

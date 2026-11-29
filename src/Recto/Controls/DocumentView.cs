@@ -82,12 +82,15 @@ public sealed partial class DocumentView : UserControl
 
     // Middle-click scrolling: the view scrolls towards the pointer, faster the further it is from
     // where the button was pressed. A click leaves it on until the next click or key press;
-    // holding the button and moving scrolls until it's released.
+    // holding the button and moving scrolls until it's released. With MiddleButtonBehavior.Drag,
+    // the button drags the view instead, like grabbing the page, until it's released.
     private const double MiddleScrollDeadZone = 12;
     private const double MiddleScrollMarkerSize = 32;
     private readonly Canvas _middleScrollMarker = new() { Width = MiddleScrollMarkerSize, Height = MiddleScrollMarkerSize, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private bool _middleScroll;
     private bool _middleScrollHeld;
+    /// <summary>Middle-click scrolling is a drag: the content follows the pointer.</summary>
+    private bool _middleDrag;
     private bool _swallowRightTap;
     private Point _middleScrollOrigin, _middleScrollPointer;
     private double _middleScrollX, _middleScrollY;
@@ -1673,7 +1676,7 @@ public sealed partial class DocumentView : UserControl
         // Presses on the pages focus the view already; the margins and scroll bars around them do too, so keys scroll it.
         if (_document is not null) Focus(FocusState.Pointer);
         if (point.PointerDeviceType != PointerDeviceType.Mouse || !point.Properties.IsMiddleButtonPressed || _document is null || _presentation) return;
-        if (!StartMiddleScroll(point.Position)) return;
+        if (!StartMiddleScroll(point.Position, AppState.Preferences.MiddleButton == MiddleButtonBehavior.Drag)) return;
         CapturePointer(e.Pointer);
         e.Handled = true;
     }
@@ -1683,6 +1686,15 @@ public sealed partial class DocumentView : UserControl
         if (!_middleScroll) return;
         var point = e.GetCurrentPoint(_root);
         _middleScrollPointer = point.Position;
+        if (_middleDrag)
+        {
+            // Offsets from the press, so the spot grabbed stays under the pointer.
+            ScrollTo(
+                Math.Clamp(_middleScrollX - (point.Position.X - _middleScrollOrigin.X), 0, _scroller.ScrollableWidth),
+                Math.Clamp(_middleScrollY - (point.Position.Y - _middleScrollOrigin.Y), 0, _scroller.ScrollableHeight),
+                null, true);
+            return;
+        }
         double distance = Math.Max(Math.Abs(point.Position.X - _middleScrollOrigin.X), Math.Abs(point.Position.Y - _middleScrollOrigin.Y));
         if (point.Properties.IsMiddleButtonPressed && distance > MiddleScrollDeadZone) _middleScrollHeld = true;
     }
@@ -1694,20 +1706,27 @@ public sealed partial class DocumentView : UserControl
             StopMiddleScroll();
     }
 
-    private bool StartMiddleScroll(Point origin)
+    private bool StartMiddleScroll(Point origin, bool drag)
     {
         bool vertical = _scroller.ScrollableHeight > 0, horizontal = _scroller.ScrollableWidth > 0;
         if (!vertical && !horizontal) return false;
         _middleScroll = true;
-        _middleScrollHeld = false;
+        _middleDrag = drag;
+        // A drag lasts only while the button is held.
+        _middleScrollHeld = drag;
         _middleScrollOrigin = _middleScrollPointer = origin;
         _middleScrollX = _pendingContentX is { } x ? x * Zoom : _scroller.HorizontalOffset;
         _middleScrollY = _pendingContentY is { } y ? y * Zoom : _scroller.VerticalOffset;
+        SetStatus(null);
+        if (drag)
+        {
+            SetCursor(InputSystemCursorShape.SizeAll);
+            return true;
+        }
         _middleScrollTime = System.Diagnostics.Stopwatch.GetTimestamp();
         DrawMiddleScrollMarker(vertical, horizontal);
         _middleScrollMarker.Margin = new Thickness(origin.X - MiddleScrollMarkerSize / 2, origin.Y - MiddleScrollMarkerSize / 2, 0, 0);
         _middleScrollMarker.Visibility = Visibility.Visible;
-        SetStatus(null);
         SetCursor(vertical && horizontal ? InputSystemCursorShape.SizeAll : vertical ? InputSystemCursorShape.SizeNorthSouth : InputSystemCursorShape.SizeWestEast);
         CompositionTarget.Rendering += OnMiddleScrollFrame;
         return true;
@@ -1719,6 +1738,7 @@ public sealed partial class DocumentView : UserControl
         if (!_middleScroll) return;
         _middleScroll = false;
         _middleScrollHeld = false;
+        _middleDrag = false;
         CompositionTarget.Rendering -= OnMiddleScrollFrame;
         _middleScrollMarker.Visibility = Visibility.Collapsed;
         ReleasePointerCaptures();

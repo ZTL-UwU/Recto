@@ -17,6 +17,15 @@ public enum AppTheme
     Dark,
 }
 
+/// <summary>What pressing the middle mouse button in a document does.</summary>
+public enum MiddleButtonBehavior
+{
+    /// <summary>Scroll towards the pointer, faster the further it is from where the button was pressed.</summary>
+    Scroll,
+    /// <summary>Drag the view while the button is held, like grabbing the page.</summary>
+    Drag,
+}
+
 public sealed class RecentDocument
 {
     public string Path { get; set; } = "";
@@ -40,6 +49,7 @@ public sealed class Preferences
     public string? Language { get; set; }
     /// <summary>Round the corners of pages in the viewer, like Windows 11 cards; off gives square paper.</summary>
     public bool RoundedPageCorners { get; set; } = true;
+    public MiddleButtonBehavior MiddleButton { get; set; }
     /// <summary>Keep a list of opened documents, with the page each was left on, for the start page.</summary>
     public bool RememberRecent { get; set; } = true;
     /// <summary>Search matches straight and curly quotes to each other, see <see cref="Recto.Pdf.SearchOptions.AnyQuote"/>.</summary>
