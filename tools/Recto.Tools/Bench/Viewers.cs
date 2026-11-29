@@ -5,7 +5,7 @@ namespace Recto.Tools.Bench;
 /// <summary>A PDF viewer the benchmark starts.</summary>
 internal sealed class Viewer : IDisposable
 {
-    public static readonly string[] All = ["Recto", "Edge", "Acrobat", "Sumatra"];
+    public static readonly string[] All = ["Recto", "Edge", "Acrobat", "Sumatra", "Folio"];
 
     public required string Name { get; init; }
 
@@ -65,8 +65,11 @@ internal sealed class Viewer : IDisposable
         }
     }
 
-    /// <summary>The viewer called <paramref name="name"/> (one of <see cref="All"/>), or null if it isn't installed.</summary>
-    public static Viewer? Find(string name, string recto)
+    /// <summary>
+    /// The viewer called <paramref name="name"/> (one of <see cref="All"/>), or null if it isn't installed.
+    /// <paramref name="folio"/> is Folio's executable, if given.
+    /// </summary>
+    public static Viewer? Find(string name, string recto, string? folio)
     {
         string scratch = Path.Combine(Path.GetTempPath(), $"recto-bench-{name.ToLowerInvariant()}-{Environment.ProcessId}");
         switch (name)
@@ -102,6 +105,12 @@ internal sealed class Viewer : IDisposable
                     ["CheckForUpdates = false", "RestoreSession = false", "ReuseInstance = false", "RememberOpenedFiles = false", "ShowStartPage = false"]);
                 string options = $"-appdata {Quote(scratch)} -new-window";
                 return new Viewer { Name = name, Exe = sumatra, Arguments = f => $"{options} {Quote(f)}", Images = ["SumatraPDF"], Scratch = scratch };
+
+            case "Folio":
+                if ((folio ?? Apps.Folio()) is not { } folioExe) return null;
+                // It keeps no settings or reading history, and each launch is a process of its own, so it needs neither
+                // a settings folder of its own nor closing a copy that's running.
+                return new Viewer { Name = name, Exe = folioExe, Arguments = Quote };
 
             default:
                 throw new ArgumentException(name);

@@ -428,8 +428,23 @@ public sealed partial class DocumentView : UserControl
         double target = _wheelTarget ?? _wheelZoom;
         for (; _wheelRemainder >= 120; _wheelRemainder -= 120) target = NextZoomStep(target, 1);
         for (; _wheelRemainder <= -120; _wheelRemainder += 120) target = NextZoomStep(target, -1);
+        bool retargeted = _wheelTarget != target;
         _wheelTarget = target;
         _zoomMode = ZoomMode.Custom;
+        // Rendering for where the zoom is heading takes about as long as easing there, so the pages are sharp by the
+        // time it lands rather than only starting to render then.
+        if (retargeted) UpdateRealization(true);
+    }
+
+    /// <summary>The scroll offsets that keep the point under the pointer where it is at <paramref name="zoom"/>.</summary>
+    private Point WheelOffsetAt(double zoom)
+    {
+        var gap = CenteringGap(zoom);
+        // Clamped as the scroller would, or the offsets kept here would drift from its own.
+        double w = double.IsNaN(_host.Width) ? 0 : _host.Width, h = double.IsNaN(_host.Height) ? 0 : _host.Height;
+        return new Point(
+            Math.Clamp(_wheelContent.X * zoom - _wheelAnchor.X + gap.X, 0, Math.Max(0, w * zoom - _scroller.ViewportWidth)),
+            Math.Clamp(_wheelContent.Y * zoom - _wheelAnchor.Y + gap.Y, 0, Math.Max(0, h * zoom - _scroller.ViewportHeight)));
     }
 
     private void OnWheelZoomFrame(object? sender, object e)
@@ -449,12 +464,7 @@ public sealed partial class DocumentView : UserControl
         bool done = Math.Abs(Math.Log(target / z)) < 0.002;
         if (done) z = target;
         _wheelZoom = z;
-        var gap = CenteringGap(z);
-        // Clamped as the scroller would, or the offsets kept here would drift from its own.
-        double w = double.IsNaN(_host.Width) ? 0 : _host.Width, h = double.IsNaN(_host.Height) ? 0 : _host.Height;
-        _wheelOffset = new Point(
-            Math.Clamp(_wheelContent.X * z - _wheelAnchor.X + gap.X, 0, Math.Max(0, w * z - _scroller.ViewportWidth)),
-            Math.Clamp(_wheelContent.Y * z - _wheelAnchor.Y + gap.Y, 0, Math.Max(0, h * z - _scroller.ViewportHeight)));
+        _wheelOffset = WheelOffsetAt(z);
         _pendingZoom = (float)z;
         ScrollTo(_wheelOffset.X, _wheelOffset.Y, (float)z, true);
         ZoomChanged?.Invoke(this, EventArgs.Empty);
@@ -941,13 +951,17 @@ public sealed partial class DocumentView : UserControl
     private Rect VisibleContentRect()
     {
         double factor = Math.Max(0.01, _scroller.ZoomFactor);
-        double z = Math.Max(0.01, Zoom);
+        return ContentRectAt(Zoom, _pendingContentX ?? _scroller.HorizontalOffset / factor, _pendingContentY ?? _scroller.VerticalOffset / factor);
+    }
+
+    /// <summary>The part of the content in view at <paramref name="zoom"/> with its top left at (<paramref name="x"/>, <paramref name="y"/>).</summary>
+    private Rect ContentRectAt(double zoom, double x, double y)
+    {
+        double z = Math.Max(0.01, zoom);
         double vw = (_scroller.ViewportWidth > 0 ? _scroller.ViewportWidth : ActualWidth) / z;
         double vh = (_scroller.ViewportHeight > 0 ? _scroller.ViewportHeight : ActualHeight) / z;
         // When the content is narrower than the viewport it's centred, offsets are 0 then.
-        double x = Math.Clamp(_pendingContentX ?? _scroller.HorizontalOffset / factor, 0, Math.Max(0, _host.Width - vw));
-        double y = Math.Clamp(_pendingContentY ?? _scroller.VerticalOffset / factor, 0, Math.Max(0, _host.Height - vh));
-        return new Rect(x, y, vw, vh);
+        return new Rect(Math.Clamp(x, 0, Math.Max(0, _host.Width - vw)), Math.Clamp(y, 0, Math.Max(0, _host.Height - vh)), vw, vh);
     }
 
     private IEnumerable<int> PagesIn(Rect area)
@@ -979,7 +993,17 @@ public sealed partial class DocumentView : UserControl
     private void UpdateRealization(bool allowRescale, bool scrolling = false)
     {
         if (_document is null || XamlRoot is null) return;
+        double zoom = Zoom;
         var visible = VisibleContentRect();
+        if (_wheelTarget is { } target)
+        {
+            // The wheel zoom renders for the view it's heading to, once per notch: a frame on the way would replace that
+            // with pages for a zoom only passed through. What comes into view on the way is in view at one end or the other.
+            if (!allowRescale) return;
+            zoom = target;
+            var offset = WheelOffsetAt(target);
+            visible = ContentRectAt(target, offset.X / target, offset.Y / target);
+        }
         // A view that jumped past the last one (dragging the scroll bar of a long document moves a
         // screenful or more a frame) will likely jump again before neighbouring pages could be used,
         // so it gets only the pages in view, and the neighbours once it has stayed put for a moment.
@@ -1000,10 +1024,10 @@ public sealed partial class DocumentView : UserControl
             if (!keepSet.Contains(index)) RemoveView(index);
         }
 
-        double pixelScale = Zoom * XamlRoot.RasterizationScale;
-        if (allowRescale) _renderedZoom = Zoom;
+        double pixelScale = zoom * XamlRoot.RasterizationScale;
+        if (allowRescale) _renderedZoom = zoom;
         // Tiles just past the view are drawn too, so scrolling a little shows them sharp from the start.
-        double margin = Math.Min(PageView.TileSize / pixelScale, 128 / Math.Max(0.01, Zoom));
+        double margin = Math.Min(PageView.TileSize / pixelScale, 128 / Math.Max(0.01, zoom));
         var ahead = new Rect(visible.X - margin, visible.Y - margin, visible.Width + 2 * margin, visible.Height + 2 * margin);
         foreach (var index in wanted)
         {
@@ -1030,7 +1054,8 @@ public sealed partial class DocumentView : UserControl
             // A page drawn while off screen queued its text behind the pages around it; now it's in view, that can't wait.
             if (isVisible && !_texts.ContainsKey(index) && HasBitmap(view)) EnsureText(index);
         }
-        if (allowRescale) SnapPages();
+        // Mid zoom the scroller isn't where the pages were rendered for; they're snapped once it gets there.
+        if (allowRescale && _wheelTarget is null) SnapPages();
     }
 
     private void SnapPages()

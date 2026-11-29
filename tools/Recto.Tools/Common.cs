@@ -12,7 +12,7 @@ internal sealed class Options
 {
     private static readonly Dictionary<string, string[]> Known = new()
     {
-        ["bench"] = ["apps", "runs", "warmup", "settle", "timeout", "cooldown", "fraction", "recto", "thumbnail-size", "out", "save-frames", "close-running", "viewer", "thumbnail"],
+        ["bench"] = ["apps", "runs", "warmup", "settle", "timeout", "cooldown", "fraction", "recto", "folio", "thumbnail-size", "out", "save-frames", "close-running", "viewer", "thumbnail"],
         ["chart"] = ["apps", "out"],
         ["icon"] = [],
         ["thumbnail-host"] = ["extract-image"],
@@ -172,6 +172,22 @@ internal static class Apps
         @"%LOCALAPPDATA%\SumatraPDF\SumatraPDF.exe",
         @"%ProgramFiles%\SumatraPDF\SumatraPDF.exe",
         @"%ProgramFiles(x86)%\SumatraPDF\SumatraPDF.exe");
+
+    /// <summary>
+    /// Folio (github.com/Dethon/folio): where its installer put it, or its portable folder in Downloads. Other apps
+    /// called Folio install to the same %LOCALAPPDATA%\Programs\Folio, so a folio.exe only counts with the pdfium.dll
+    /// that Folio ships next to it.
+    /// </summary>
+    public static string? Folio()
+    {
+        using var settings = Registry.CurrentUser.OpenSubKey(@"Software\Folio");
+        var folders = new[] { settings?.GetValue("InstallDir") as string, Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\Programs\Folio") }
+            .OfType<string>().ToList();
+        string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        if (Directory.Exists(downloads))
+            folders.AddRange(Directory.EnumerateDirectories(downloads, "folio-windows-x64*").OrderByDescending(Directory.GetLastWriteTimeUtc));
+        return folders.Where(d => File.Exists(Path.Combine(d, "pdfium.dll"))).Select(d => Path.Combine(d, "folio.exe")).FirstOrDefault(File.Exists);
+    }
 }
 
 /// <summary>Renders HTML to PNG with headless Microsoft Edge, which every Windows 11 machine has.</summary>
