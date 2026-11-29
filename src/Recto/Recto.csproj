@@ -121,19 +121,19 @@
   <ItemGroup Condition="'$(WindowsPackageType)' != 'MSIX'">
     <Content Remove="Assets\Package\**" />
   </ItemGroup>
-  <!-- The parts of Windows App SDK 2.5.1 that Recto uses. The Microsoft.WindowsAppSDK meta-package
+  <!-- The parts of Windows App SDK 2.7.0 that Recto uses. The Microsoft.WindowsAppSDK meta-package
        also brings AI, ML, Search and Widgets, which add about 60 MB (onnxruntime, DirectML, ...) to every build.
        Versions are the ones that meta-package pins; bump them together. -->
   <PropertyGroup>
-    <WindowsAppSdkVersion>2.5.1</WindowsAppSdkVersion>
+    <WindowsAppSdkVersion>2.7.0</WindowsAppSdkVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="$(WindowsAppSdkVersion)" />
-    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.3.9" />
-    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="2.3.12" />
-    <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.1.9" />
-    <PackageReference Include="Microsoft.WindowsAppSDK.Base" Version="2.0.4" />
-    <PackageReference Include="bblanchon.PDFium.Win32" Version="156.0.8076" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="$(WindowsAppSdkVersion)" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="$(WindowsAppSdkVersion)" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="$(WindowsAppSdkVersion)" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Base" Version="$(WindowsAppSdkVersion)" />
+    <PackageReference Include="bblanchon.PDFium.Win32" Version="160.0.8179" />
   </ItemGroup>
   <!-- License texts that have to ship with the binaries. See THIRD-PARTY-NOTICES.md. -->
   <ItemGroup>
@@ -144,6 +144,17 @@
     <Content Include="$(NuGetPackageRoot)microsoft.windowsappsdk.runtime\$(WindowsAppSdkVersion)\license.txt" Link="licenses\WindowsAppSDK-license.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(NuGetPackageRoot)microsoft.windowsappsdk.runtime\$(WindowsAppSdkVersion)\NOTICE.txt" Link="licenses\WindowsAppSDK-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- Older .NET 10 SDKs bundle a runtime/ILCompiler with GHSA-p3jp-9v83-76w9 (< 10.0.14);
+       pull patched 10.0 packs when the installed SDK's bundled ones are older. -->
+  <Target Name="UsePatchedDotNetRuntime" BeforeTargets="ProcessFrameworkReferences"
+          Condition="'$(BundledNETCoreAppPackageVersion)' != '' and $([MSBuild]::VersionLessThan('$(BundledNETCoreAppPackageVersion)', '10.0.15'))">
+    <ItemGroup>
+      <KnownFrameworkReference Update="Microsoft.NETCore.App" Condition="'%(TargetFramework)' == 'net10.0'" LatestRuntimeFrameworkVersion="10.0.15" />
+      <KnownRuntimePack Update="Microsoft.NETCore.App" Condition="'%(TargetFramework)' == 'net10.0'" LatestRuntimeFrameworkVersion="10.0.15" />
+      <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" Condition="'%(TargetFramework)' == 'net10.0'" ILCompilerPackVersion="10.0.15" />
+      <KnownAppHostPack Update="Microsoft.NETCore.App" Condition="'%(TargetFramework)' == 'net10.0'" AppHostPackVersion="10.0.15" />
+    </ItemGroup>
+  </Target>
   <!-- Recto.exe and the thumbnail handler have the .NET runtime compiled in, so its license and notices ship
        too, taken from the runtime pack the build used. -->
   <Target Name="AddDotNetLicenses" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveFrameworkReferences">
