@@ -807,22 +807,31 @@ internal sealed partial class PageView : Canvas
     internal static Task<SoftwareBitmapSource> ToSourceAsync(PixelBuffer buffer) => ToSourceAsync(buffer, 0, 0, buffer.Width, buffer.Height);
 
     /// <summary>
+    /// A bitmap of <paramref name="buffer"/> at half its width and height, each pixel the average of four: for a render
+    /// at twice the size it's shown at, which is sharper than one at that size, without keeping four times the pixels.
+    /// </summary>
+    internal static Task<SoftwareBitmapSource> ToHalfSourceAsync(PixelBuffer buffer) =>
+        ToSourceAsync(buffer, 0, 0, buffer.Width, buffer.Height, halve: true);
+
+    /// <summary>
     /// Copies the <paramref name="width"/> x <paramref name="height"/> pixels at (<paramref name="x"/>, <paramref name="y"/>)
     /// into a bitmap for an <see cref="Image"/>. Disposing it releases the pixels, in system memory and on the
     /// GPU, right away rather than whenever the garbage collector gets to its wrapper, which with a small
     /// managed heap can take a long time.
     /// <paramref name="buffer"/> has to stay alive until this completes. Call it on the UI thread.
     /// </summary>
-    internal static async Task<SoftwareBitmapSource> ToSourceAsync(PixelBuffer buffer, int x, int y, int width, int height)
+    internal static async Task<SoftwareBitmapSource> ToSourceAsync(PixelBuffer buffer, int x, int y, int width, int height, bool halve = false)
     {
         // Filling a new bitmap touches fresh memory, which took up to several milliseconds a page on
         // the UI thread; a background thread does that, and only the upload starts here.
         var bitmap = await Task.Run(() =>
         {
-            var bitmap = new SoftwareBitmap(BitmapPixelFormat.Bgra8, width, height, BitmapAlphaMode.Premultiplied);
+            var bitmap = halve
+                ? new SoftwareBitmap(BitmapPixelFormat.Bgra8, Math.Max(1, width / 2), Math.Max(1, height / 2), BitmapAlphaMode.Premultiplied)
+                : new SoftwareBitmap(BitmapPixelFormat.Bgra8, width, height, BitmapAlphaMode.Premultiplied);
             try
             {
-                CopyPixels(buffer, x, y, bitmap);
+                CopyPixels(buffer, x, y, bitmap, halve);
                 return bitmap;
             }
             catch
@@ -848,10 +857,11 @@ internal sealed partial class PageView : Canvas
         }
     }
 
-    private static unsafe void CopyPixels(PixelBuffer buffer, int x, int y, SoftwareBitmap bitmap)
+    private static unsafe void CopyPixels(PixelBuffer buffer, int x, int y, SoftwareBitmap bitmap, bool halve)
     {
         // The copy below reads raw memory, so a rectangle outside the buffer would read past its allocation.
-        if (x < 0 || y < 0 || (long)x + bitmap.PixelWidth > buffer.Width || (long)y + bitmap.PixelHeight > buffer.Height)
+        int factor = halve ? 2 : 1;
+        if (x < 0 || y < 0 || (long)x + (long)bitmap.PixelWidth * factor > buffer.Width || (long)y + (long)bitmap.PixelHeight * factor > buffer.Height)
             throw new ArgumentOutOfRangeException(nameof(x), "The rectangle isn't inside the buffer.");
         using var locked = bitmap.LockBuffer(BitmapBufferAccessMode.Write);
         var plane = locked.GetPlaneDescription(0);
@@ -868,8 +878,24 @@ internal sealed partial class PageView : Canvas
             int rowBytes = bitmap.PixelWidth * 4;
             if ((long)plane.StartIndex + (long)plane.Stride * (bitmap.PixelHeight - 1) + rowBytes > capacity) throw new InvalidOperationException("The bitmap buffer is too small.");
             byte* from = buffer.Pointer + (long)y * buffer.Stride + x * 4;
-            for (int row = 0; row < bitmap.PixelHeight; row++)
-                Buffer.MemoryCopy(from + (long)row * buffer.Stride, target + plane.StartIndex + (long)row * plane.Stride, rowBytes, rowBytes);
+            if (halve)
+            {
+                for (int row = 0; row < bitmap.PixelHeight; row++)
+                {
+                    byte* top = from + 2L * row * buffer.Stride, bottom = top + buffer.Stride, to = target + plane.StartIndex + (long)row * plane.Stride;
+                    for (int i = 0; i < rowBytes; i++)
+                    {
+                        // Byte i of pixel i / 4: the same byte of the 2 x 2 pixels it stands for.
+                        int s = (i >> 2 << 3) + (i & 3);
+                        to[i] = (byte)((top[s] + top[s + 4] + bottom[s] + bottom[s + 4] + 2) >> 2);
+                    }
+                }
+            }
+            else
+            {
+                for (int row = 0; row < bitmap.PixelHeight; row++)
+                    Buffer.MemoryCopy(from + (long)row * buffer.Stride, target + plane.StartIndex + (long)row * plane.Stride, rowBytes, rowBytes);
+            }
         }
         finally
         {

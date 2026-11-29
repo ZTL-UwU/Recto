@@ -1230,8 +1230,8 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Draws the page at the screen's resolution first, then again at twice that, which the image
-    /// samples down 2:1 for a crisper result. The second pass is only picked up when nothing else is
+    /// Draws the page at the screen's resolution first, then again at twice that, sampled down 2:1
+    /// for a crisper result. The second pass is only picked up when nothing else is
     /// queued, but renders aren't preempted: one that has started still finishes before a page or a
     /// newly scrolled-in preview gets the PDFium thread.
     /// </summary>
@@ -1254,13 +1254,14 @@ public sealed partial class MainWindow : Window
         double fit = Math.Max(width / w, height / h);
         try
         {
+            int pixelWidth = Math.Max(1, (int)Math.Round(width * raster)), pixelHeight = Math.Max(1, (int)Math.Round(height * raster));
             foreach (var (supersample, priority) in new[] { (1, WorkPriority.Background), (2, WorkPriority.Idle) })
             {
-                double px = raster * supersample;
-                var region = new RectInt32(0, 0, Math.Max(1, (int)Math.Round(width * px)), Math.Max(1, (int)Math.Round(height * px)));
-                using var buffer = await document.RenderAsync(item.Index, fit * px, rotation, region, inverted, priority, cts.Token);
+                var region = new RectInt32(0, 0, pixelWidth * supersample, pixelHeight * supersample);
+                using var buffer = await document.RenderAsync(item.Index, fit * raster * supersample, rotation, region, inverted, priority, cts.Token);
                 if (buffer is null || cts.IsCancellationRequested || document != _document) return;
-                var image = await PageView.ToSourceAsync(buffer);
+                // The sharper pass is sampled down to the size of the first here rather than by the image, so it keeps no more pixels than that.
+                var image = await (supersample == 1 ? PageView.ToSourceAsync(buffer) : PageView.ToHalfSourceAsync(buffer));
                 if (cts.IsCancellationRequested || document != _document)
                 {
                     image.Dispose();
