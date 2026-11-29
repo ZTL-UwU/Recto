@@ -13,7 +13,7 @@ For ARM64, add `-p:Platform=ARM64` (plus `-r win-arm64` when publishing). CI (`.
 
 The tests build the UI-free code (`src/Recto/Pdf`, `Services/LaunchPolicy.cs`, the thumbnail handler in `src/Recto.Thumbnails`) against the real PDFium and generate their own PDFs.
 
-The app is unpackaged and self-contained: it bundles .NET and the Windows App SDK 2.5 runtime. It references only the WinUI and Foundation components, not the `Microsoft.WindowsAppSDK` meta-package (whose AI/ML parts add ~60 MB). `dotnet publish` compiles it with Native AOT, which trims the output and can't JIT, so test a published build after adding reflection-based code; classes that WinUI holds on to (items, controls) must be `partial`. PDFium comes from the `bblanchon.PDFium.Win32` package.
+The app is unpackaged and self-contained: it bundles .NET and the Windows App SDK 2.7 runtime. It references only the WinUI and Foundation components, not the `Microsoft.WindowsAppSDK` meta-package (whose AI/ML parts add ~60 MB). `dotnet publish` compiles it with Native AOT, which trims the output and can't JIT, so test a published build after adding reflection-based code; classes that WinUI holds on to (items, controls) must be `partial`. PDFium comes from the `bblanchon.PDFium.Win32` package.
 
 To try a build as your PDF app, measure performance or rebuild the icon, see [Tools](tools.md). For the Store package, see [Packaging](packaging.md).
 
