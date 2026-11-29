@@ -165,7 +165,7 @@ public sealed partial class MainWindow : Window
         _sidebarTimer = DispatcherQueue.CreateTimer();
         _sidebarTimer.Interval = TimeSpan.FromMilliseconds(250);
         _sidebarTimer.IsRepeating = false;
-        _sidebarTimer.Tick += (_, _) => FillSidebar();
+        _sidebarTimer.Tick += OnSidebarTimerTick;
 
         SearchResultList.ItemsSource = _searchItems;
         AnnotationList.ItemsSource = _annotationItems;
@@ -330,6 +330,8 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
+            // The file was missing, already shown, or the user kept their edits: the copy opened at startup isn't wanted.
+            Program.DiscardPreopened(path);
             _openingPaths.Remove(path);
             _opening--;
             // Missing, unreadable or cancelled: fall back to the start page.
@@ -443,6 +445,8 @@ public sealed partial class MainWindow : Window
         Root.UpdateLayout();
 
         Viewer.SetDocument(document, existing);
+        // Before the previous document goes, if its sidebar wasn't filled yet.
+        SavePendingThumbnail();
         if (previous is not null) ReleaseDocument(previous);
 
         UpdateChrome();
@@ -484,8 +488,22 @@ public sealed partial class MainWindow : Window
         LoadOutline();
         LoadAttachments();
         SelectSidebarTab(AppState.Preferences.SidebarPage);
-        if (fill.SaveThumbnail) _ = SaveRecentThumbnailAsync(fill.Document);
+        if (fill.SaveThumbnail) _ = SaveRecentThumbnailAsync(fill.Document, WorkPriority.Background);
         if (RememberViewSize()) AppState.Save();
+    }
+
+    private void OnSidebarTimerTick(DispatcherQueueTimer sender, object args) => FillSidebar();
+
+    /// <summary>
+    /// Saves the start page thumbnail of a document whose sidebar is still to be filled, as it's about to go. Its
+    /// render is queued ahead of the document's release, which would otherwise come first.
+    /// </summary>
+    private void SavePendingThumbnail()
+    {
+        _sidebarTimer.Stop();
+        if (_sidebarToFill is not { } fill) return;
+        _sidebarToFill = null;
+        if (fill.SaveThumbnail) _ = SaveRecentThumbnailAsync(fill.Document, WorkPriority.Visible);
     }
 
     /// <summary>
@@ -528,8 +546,8 @@ public sealed partial class MainWindow : Window
         _password = null;
         _entry = null;
         Viewer.SetDocument(null);
+        SavePendingThumbnail();
         ReleaseDocument(document);
-        _sidebarToFill = null;
         ClearThumbnails();
         OutlineTree.RootNodes.Clear();
         AttachmentList.ItemsSource = null;
@@ -843,6 +861,9 @@ public sealed partial class MainWindow : Window
         _hintTimer.Tick -= OnHintTimerTick;
         _thumbnailSyncThrottle.Stop();
         _thumbnailSyncThrottle.Tick -= OnThumbnailSyncThrottleTick;
+        _sidebarTimer.Stop();
+        _sidebarTimer.Tick -= OnSidebarTimerTick;
+        SavePendingThumbnail();
         _searchCts?.Cancel();
         _searchTextCts?.Cancel();
         _annotationScanCts?.Cancel();
@@ -2253,7 +2274,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task SaveRecentThumbnailAsync(PdfDocument document)
+    private async Task SaveRecentThumbnailAsync(PdfDocument document, WorkPriority priority)
     {
         try
         {
@@ -2264,7 +2285,7 @@ public sealed partial class MainWindow : Window
             double scale = width / size.Width;
             // Cropped for very tall pages; the card only shows the top anyway.
             var region = new RectInt32(0, 0, width, (int)Math.Clamp(Math.Round(size.Height * scale), 1, 2 * width));
-            using var buffer = await document.RenderAsync(0, scale, 0, region, false, WorkPriority.Background, CancellationToken.None);
+            using var buffer = await document.RenderAsync(0, scale, 0, region, false, priority, CancellationToken.None);
             // The list may have been cleared while the page rendered.
             if (buffer is null || AppState.Find(document.FilePath) is null) return;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);

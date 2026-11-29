@@ -72,6 +72,19 @@ public static class Program
         return preopened.Document;
     }
 
+    /// <summary>
+    /// Closes the document <see cref="Main"/> started opening for <paramref name="path"/> if nothing took it: the
+    /// window's open of it gave up before loading it. Left there, it would be shown, as the file was then, by a later open.
+    /// </summary>
+    internal static void DiscardPreopened(string path)
+    {
+        if (TakePreopened(path) is not { } document) return;
+        document.ContinueWith(t =>
+        {
+            if (t.IsCompletedSuccessfully) t.Result.Dispose();
+        }, TaskScheduler.Default);
+    }
+
     /// <summary>Waits for process <paramref name="pid"/> to exit. False if it's still running after <paramref name="timeout"/>.</summary>
     internal static bool WaitForExit(int pid, TimeSpan timeout)
     {

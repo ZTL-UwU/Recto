@@ -513,16 +513,15 @@ internal sealed partial class PageView : Canvas
         // Under tiles, a page that already shows a bitmap only needs this one where tiles are missing, so it waits
         // for the tiles in view: queued first, it would hold them up on every zoom.
         bool standIn = _tiled && _base.Source is not null && _baseVersion == version;
-        // A page rendered at startup, before the view was there, at the scale it was expected to want. Near enough, it's
-        // the one; otherwise it stands in until this one is ready.
+        // A page rendered at startup, before the view was there, at the scale it was expected to want. At the same size
+        // in pixels, it's the one (a scale off by less than that draws the same); otherwise it stands in until this one
+        // is ready, as it wouldn't map 1:1 onto the screen.
         var ahead = _leftOut is null ? _document.TakeRenderAhead(PageIndex, PageRotation, inverted) : null;
-        bool useAhead = ahead is not null && Math.Abs(ahead.Scale - scale) / scale <= 0.02;
-        if (ahead is not null && !useAhead) ShowRenderAhead(ahead, version);
-        try
+        bool useAhead = ahead is not null && ahead.Region.Width == region.Width && ahead.Region.Height == region.Height;
+        if (ahead is not null && !useAhead) ShowRenderAhead(ahead, version, cts.Token);        try
         {
-            using var buffer = await (useAhead ? ahead!.Render : _document.RenderAsync(PageIndex, scale, PageRotation, region, inverted,
+            using var buffer = await (useAhead ? AwaitRenderAhead(ahead!, cts.Token) : _document.RenderAsync(PageIndex, scale, PageRotation, region, inverted,
                 isVisible && !standIn ? WorkPriority.Visible : WorkPriority.Normal, cts.Token, without: _leftOut));
-            if (useAhead) scale = ahead!.Scale;
             if (cts.IsCancellationRequested || version != _version) return;
             if (buffer is null)
             {
@@ -567,11 +566,11 @@ internal sealed partial class PageView : Canvas
     }
 
     /// <summary>Shows a page rendered ahead at another scale, stretched, until the bitmap at the right one is up.</summary>
-    private async void ShowRenderAhead(PdfDocument.RenderedAhead ahead, int version)
+    private async void ShowRenderAhead(PdfDocument.RenderedAhead ahead, int version, CancellationToken token)
     {
         try
         {
-            using var buffer = await ahead.Render;
+            using var buffer = await AwaitRenderAhead(ahead, token);
             if (buffer is null || version != _version || _base.Source is not null) return;
             var source = await ToSourceAsync(buffer);
             if (version != _version || _base.Source is not null || PageRotation != ahead.Rotation || _renderedInverted != ahead.Invert)
@@ -585,6 +584,17 @@ internal sealed partial class PageView : Canvas
         {
             // The bitmap at the right scale is on its way anyway.
         }
+    }
+
+    /// <summary>
+    /// The render <paramref name="ahead"/> took, stopped if <paramref name="token"/> is cancelled first (the page has
+    /// moved on, or been released). Frees its cancellation source once it's done.
+    /// </summary>
+    private static async Task<PixelBuffer?> AwaitRenderAhead(PdfDocument.RenderedAhead ahead, CancellationToken token)
+    {
+        using (ahead.Cts)
+        using (token.Register(ahead.Cts.Cancel))
+            return await ahead.Render;
     }
 
     private void ShowBase(SoftwareBitmapSource source, double width, double height, int version, double scale)

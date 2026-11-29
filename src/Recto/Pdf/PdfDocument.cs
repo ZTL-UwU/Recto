@@ -237,8 +237,12 @@ public sealed unsafe partial class PdfDocument : IDisposable
         return t;
     }
 
-    /// <summary>A page rendered before anything asked for it, see <see cref="RenderAhead"/>.</summary>
-    public sealed record RenderedAhead(int Index, double Scale, int Rotation, bool Invert, Task<PixelBuffer?> Render, CancellationTokenSource Cts);
+    /// <summary>
+    /// A page rendered before anything asked for it, see <see cref="RenderAhead"/>. <see cref="Region"/> is the whole
+    /// page at <see cref="Scale"/>. Whoever takes it disposes <see cref="Cts"/> once <see cref="Render"/> is done.
+    /// </summary>
+    public sealed record RenderedAhead(int Index, double Scale, int Rotation, bool Invert, Windows.Graphics.RectInt32 Region,
+        Task<PixelBuffer?> Render, CancellationTokenSource Cts);
 
     private readonly object _aheadGate = new();
     private RenderedAhead? _ahead;
@@ -255,7 +259,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
         var region = new Windows.Graphics.RectInt32(0, 0, Math.Max(1, (int)Math.Round((turned ? size.Height : size.Width) * scale)),
             Math.Max(1, (int)Math.Round((turned ? size.Width : size.Height) * scale)));
         var cts = new CancellationTokenSource();
-        var ahead = new RenderedAhead(index, scale, rotation, invert, RenderAsync(index, scale, rotation, region, invert, WorkPriority.Visible, cts.Token), cts);
+        var ahead = new RenderedAhead(index, scale, rotation, invert, region, RenderAsync(index, scale, rotation, region, invert, WorkPriority.Visible, cts.Token), cts);
         lock (_aheadGate)
         {
             Release(_ahead);
@@ -291,6 +295,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
         ahead.Render.ContinueWith(t =>
         {
             if (t.IsCompletedSuccessfully) t.Result?.Dispose();
+            ahead.Cts.Dispose();
         }, TaskScheduler.Default);
     }
 
