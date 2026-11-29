@@ -91,6 +91,8 @@ public sealed partial class DocumentView : UserControl
     private bool _middleScrollHeld;
     /// <summary>Middle-click scrolling is a drag: the content follows the pointer.</summary>
     private bool _middleDrag;
+    /// <summary>A key may have scrolled the view during a drag: the next move starts the drag again from there.</summary>
+    private bool _middleDragRebase;
     private bool _swallowRightTap;
     private Point _middleScrollOrigin, _middleScrollPointer;
     private double _middleScrollX, _middleScrollY;
@@ -1688,6 +1690,12 @@ public sealed partial class DocumentView : UserControl
         _middleScrollPointer = point.Position;
         if (_middleDrag)
         {
+            if (_middleDragRebase)
+            {
+                _middleDragRebase = false;
+                _middleScrollOrigin = point.Position;
+                (_middleScrollX, _middleScrollY) = TargetOffsets();
+            }
             // Offsets from the press, so the spot grabbed stays under the pointer.
             ScrollTo(
                 Math.Clamp(_middleScrollX - (point.Position.X - _middleScrollOrigin.X), 0, _scroller.ScrollableWidth),
@@ -1714,9 +1722,9 @@ public sealed partial class DocumentView : UserControl
         _middleDrag = drag;
         // A drag lasts only while the button is held.
         _middleScrollHeld = drag;
+        _middleDragRebase = false;
         _middleScrollOrigin = _middleScrollPointer = origin;
-        _middleScrollX = _pendingContentX is { } x ? x * Zoom : _scroller.HorizontalOffset;
-        _middleScrollY = _pendingContentY is { } y ? y * Zoom : _scroller.VerticalOffset;
+        (_middleScrollX, _middleScrollY) = TargetOffsets();
         SetStatus(null);
         if (drag)
         {
@@ -1731,6 +1739,11 @@ public sealed partial class DocumentView : UserControl
         CompositionTarget.Rendering += OnMiddleScrollFrame;
         return true;
     }
+
+    /// <summary>The scroll offsets the view is at, or is on its way to after a ChangeView.</summary>
+    private (double X, double Y) TargetOffsets() => (
+        _pendingContentX is { } x ? x * Zoom : _scroller.HorizontalOffset,
+        _pendingContentY is { } y ? y * Zoom : _scroller.VerticalOffset);
 
     /// <summary>Ends middle-click scrolling, if it's on.</summary>
     public void StopMiddleScroll()
@@ -2154,7 +2167,12 @@ public sealed partial class DocumentView : UserControl
             StopAutoScroll();
             if (e.Key != _keyScrollKey) StopKeyScroll();
         }
-        if (_middleScroll)
+        if (_middleDrag && e.Key != VirtualKey.Escape)
+        {
+            // Keys don't end a drag. One may scroll the view, so the drag goes on from wherever it ends up.
+            _middleDragRebase = true;
+        }
+        else if (_middleScroll)
         {
             StopMiddleScroll();
             if (e.Key == VirtualKey.Escape)
