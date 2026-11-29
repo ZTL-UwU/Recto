@@ -508,10 +508,13 @@ internal sealed partial class PageView : Canvas
         int version = _version;
         var size = RotatedPoints();
         var region = new RectInt32(0, 0, Math.Max(1, (int)Math.Round(size.Width * scale)), Math.Max(1, (int)Math.Round(size.Height * scale)));
+        // Under tiles, a page that already shows a bitmap only needs this one where tiles are missing, so it waits
+        // for the tiles in view: queued first, it would hold them up on every zoom.
+        bool standIn = _tiled && _base.Source is not null && _baseVersion == version;
         try
         {
             using var buffer = await _document.RenderAsync(PageIndex, scale, PageRotation, region, inverted,
-                isVisible ? WorkPriority.Visible : WorkPriority.Normal, cts.Token, without: _leftOut);
+                isVisible && !standIn ? WorkPriority.Visible : WorkPriority.Normal, cts.Token, without: _leftOut);
             if (cts.IsCancellationRequested || version != _version) return;
             if (buffer is null)
             {
