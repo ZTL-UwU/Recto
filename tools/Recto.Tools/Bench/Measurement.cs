@@ -47,18 +47,9 @@ internal sealed class Measurement
         try
         {
             // Through the shell, as when opening a file from File Explorer.
-            var saved = viewer.Variables.Keys.ToDictionary(k => k, Environment.GetEnvironmentVariable);
-            try
-            {
-                foreach (var (key, value) in viewer.Variables) Environment.SetEnvironmentVariable(key, value);
-                using var process = Process.Start(new ProcessStartInfo(viewer.Exe, viewer.Arguments(file)) { UseShellExecute = true })
-                    ?? throw new InvalidOperationException("no process started");
-                pid = process.Id;
-            }
-            finally
-            {
-                foreach (var (key, value) in saved) Environment.SetEnvironmentVariable(key, value);
-            }
+            using var process = Process.Start(new ProcessStartInfo(viewer.Exe, viewer.Arguments(file)) { UseShellExecute = true })
+                ?? throw new InvalidOperationException("no process started");
+            pid = process.Id;
         }
         catch (Exception e)
         {

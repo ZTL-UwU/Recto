@@ -5,7 +5,7 @@ namespace Recto.Tools.Bench;
 /// <summary>A PDF viewer the benchmark starts.</summary>
 internal sealed class Viewer : IDisposable
 {
-    public static readonly string[] All = ["Recto", "Edge", "Acrobat", "Sumatra", "Folio Flow"];
+    public static readonly string[] All = ["Recto", "Edge", "Acrobat", "Sumatra", "Folio"];
 
     public required string Name { get; init; }
 
@@ -22,12 +22,6 @@ internal sealed class Viewer : IDisposable
 
     /// <summary>Only a running copy of this same executable takes the file; Recto keeps one instance per copy.</summary>
     public bool OneInstancePerCopy { get; init; }
-
-    /// <summary>
-    /// Environment variables the viewer is started with, set in this process while it starts the viewer, as the shell
-    /// passes it this process's environment.
-    /// </summary>
-    public IReadOnlyDictionary<string, string> Variables { get; init; } = new Dictionary<string, string>();
 
     /// <summary>A profile or settings folder made for the benchmark, deleted afterwards.</summary>
     public string? Scratch { get; init; }
@@ -73,11 +67,11 @@ internal sealed class Viewer : IDisposable
 
     /// <summary>
     /// The viewer called <paramref name="name"/> (one of <see cref="All"/>), or null if it isn't installed.
-    /// <paramref name="folioFlow"/> is Folio Flow's executable, if given.
+    /// <paramref name="folio"/> is Folio's executable, if given.
     /// </summary>
-    public static Viewer? Find(string name, string recto, string? folioFlow)
+    public static Viewer? Find(string name, string recto, string? folio)
     {
-        string scratch = Path.Combine(Path.GetTempPath(), $"recto-bench-{name.ToLowerInvariant().Replace(' ', '-')}-{Environment.ProcessId}");
+        string scratch = Path.Combine(Path.GetTempPath(), $"recto-bench-{name.ToLowerInvariant()}-{Environment.ProcessId}");
         switch (name)
         {
             case "Recto":
@@ -112,13 +106,11 @@ internal sealed class Viewer : IDisposable
                 string options = $"-appdata {Quote(scratch)} -new-window";
                 return new Viewer { Name = name, Exe = sumatra, Arguments = f => $"{options} {Quote(f)}", Images = ["SumatraPDF"], Scratch = scratch };
 
-            case "Folio Flow":
-                if ((folioFlow ?? Apps.FolioFlow()) is not { } flow) return null;
-                // Settings of its own, so it neither restores the page a benchmark document was left on nor adds to the
-                // reading history of the copy in use: it keeps them in "%APPDATA%\Folio Flow". APPDATA is only changed while
-                // Folio Flow starts, as other viewers keep their settings there too. Each launch is a process of its own,
-                // so one that's already running doesn't take the file.
-                return new Viewer { Name = name, Exe = flow, Arguments = Quote, Variables = new Dictionary<string, string> { ["APPDATA"] = scratch }, Scratch = scratch };
+            case "Folio":
+                if ((folio ?? Apps.Folio()) is not { } folioExe) return null;
+                // It keeps no settings or reading history, and each launch is a process of its own, so it needs neither
+                // a settings folder of its own nor closing a copy that's running.
+                return new Viewer { Name = name, Exe = folioExe, Arguments = Quote };
 
             default:
                 throw new ArgumentException(name);
