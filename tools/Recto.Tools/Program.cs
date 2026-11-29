@@ -13,7 +13,7 @@ const string Usage = """
       bench   Times PDF viewers opening the benchmark documents and measures their memory, then times
               File Explorer thumbnail handlers (Recto's, Acrobat's, SumatraPDF's and PowerToys') making thumbnails of them.
               --viewer or --thumbnail to measure only that part.
-              --apps Recto,Edge,Acrobat,Sumatra,PowerToys   --runs 5   --warmup 1   --recto <exe>
+              --apps Recto,Edge,Acrobat,Sumatra,"Folio Flow",PowerToys   --runs 5   --warmup 1   --recto <exe>   --folio-flow <exe>
               --thumbnail-size 256   --close-running   --save-frames   --settle 5   --timeout 60   --out <dir>
       chart   Redraws a bench chart: chart <results.json> [--apps Recto,Edge] [--out <png>]
       icon    Rebuilds src/Recto/Assets/AppIcon.* and the package logos from tools/Recto.Tools/AppIcon.

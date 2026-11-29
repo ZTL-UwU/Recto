@@ -172,6 +172,21 @@ internal static class Apps
         @"%LOCALAPPDATA%\SumatraPDF\SumatraPDF.exe",
         @"%ProgramFiles%\SumatraPDF\SumatraPDF.exe",
         @"%ProgramFiles(x86)%\SumatraPDF\SumatraPDF.exe");
+
+    /// <summary>
+    /// Folio Flow, a portable app with no installer: the newest of its zips extracted in Downloads, as
+    /// "Folio-Flow-&lt;version&gt;-Windows-x64\Folio Flow\Folio Flow.exe".
+    /// </summary>
+    public static string? FolioFlow()
+    {
+        string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        if (!Directory.Exists(downloads)) return null;
+        return Directory.EnumerateDirectories(downloads, "Folio-Flow-*")
+            .Select(d => Path.Combine(d, "Folio Flow", "Folio Flow.exe"))
+            .Where(File.Exists)
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .FirstOrDefault();
+    }
 }
 
 /// <summary>Renders HTML to PNG with headless Microsoft Edge, which every Windows 11 machine has.</summary>

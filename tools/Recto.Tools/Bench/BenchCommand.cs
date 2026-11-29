@@ -42,6 +42,8 @@ internal static class BenchCommand
         string? rectoOption = options.String("recto");
         string recto = rectoOption is not null ? Path.GetFullPath(rectoOption) : Repo.Path("out", "bench", "recto", "Recto.exe");
         if (rectoOption is not null && !File.Exists(recto)) throw new ToolException($"{recto} doesn't exist.");
+        string? folioFlow = options.String("folio-flow") is { } flowOption ? Path.GetFullPath(flowOption) : null;
+        if (folioFlow is not null && !File.Exists(folioFlow)) throw new ToolException($"{folioFlow} doesn't exist.");
         string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
         string outDir = Path.GetFullPath(options.String("out") ?? Repo.Path("out", "bench", stamp));
         bool saveFrames = options.Flag("save-frames"), closeRunning = options.Flag("close-running");
@@ -57,10 +59,11 @@ internal static class BenchCommand
             var notInstalled = new HashSet<string>();
             foreach (var name in names.Where(n => measureViewers && Viewer.All.Contains(n)))
             {
-                if (Viewer.Find(name, recto) is { } viewer) viewers.Add(viewer);
+                if (Viewer.Find(name, recto, folioFlow) is { } viewer) viewers.Add(viewer);
                 else
                 {
-                    Console.WriteLine($"{name} isn't installed; skipping it.");
+                    Console.WriteLine(name == "Folio Flow" ? "Folio Flow isn't in Downloads; skipping it. Pass --folio-flow <exe> to measure it."
+                        : $"{name} isn't installed; skipping it.");
                     notInstalled.Add(name);
                 }
             }
