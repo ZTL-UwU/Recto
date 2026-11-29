@@ -883,6 +883,8 @@ public sealed partial class DocumentView : UserControl
     {
         // A later ChangeView without a zoom factor would cancel a pending zoom change.
         zoom ??= _pendingZoom;
+        // Whatever scrolls the view during a middle-button drag, the drag's next move goes on from there.
+        if (_middleDrag) _middleDragRebase = true;
         float factor = _scroller.ZoomFactor;
         bool sameZoom = Math.Abs((zoom ?? factor) - factor) < 1e-4;
         bool sameH = h is null || Math.Abs(Math.Clamp(h.Value, 0, _scroller.ScrollableWidth) - _scroller.HorizontalOffset) < 0.5;
@@ -1687,20 +1689,23 @@ public sealed partial class DocumentView : UserControl
     {
         if (!_middleScroll) return;
         var point = e.GetCurrentPoint(_root);
+        var previous = _middleScrollPointer;
         _middleScrollPointer = point.Position;
         if (_middleDrag)
         {
             if (_middleDragRebase)
             {
-                _middleDragRebase = false;
-                _middleScrollOrigin = point.Position;
-                (_middleScrollX, _middleScrollY) = TargetOffsets();
+                // Something else scrolled the view: carry on from there, with this move on top.
+                _middleScrollOrigin = previous;
+                (_middleScrollX, _middleScrollY) = ScrollTarget();
             }
             // Offsets from the press, so the spot grabbed stays under the pointer.
-            ScrollTo(
-                Math.Clamp(_middleScrollX - (point.Position.X - _middleScrollOrigin.X), 0, _scroller.ScrollableWidth),
-                Math.Clamp(_middleScrollY - (point.Position.Y - _middleScrollOrigin.Y), 0, _scroller.ScrollableHeight),
-                null, true);
+            double x = Math.Clamp(_middleScrollX - (point.Position.X - _middleScrollOrigin.X), 0, _scroller.ScrollableWidth);
+            double y = Math.Clamp(_middleScrollY - (point.Position.Y - _middleScrollOrigin.Y), 0, _scroller.ScrollableHeight);
+            ScrollTo(x, y, null, true);
+            _middleDragRebase = false;
+            // A held arrow key goes on scrolling from here, rather than undoing the drag on its next frame.
+            if (_keyScrollKey is not null) (_keyScrollX, _keyScrollY) = (x, y);
             return;
         }
         double distance = Math.Max(Math.Abs(point.Position.X - _middleScrollOrigin.X), Math.Abs(point.Position.Y - _middleScrollOrigin.Y));
@@ -1724,7 +1729,7 @@ public sealed partial class DocumentView : UserControl
         _middleScrollHeld = drag;
         _middleDragRebase = false;
         _middleScrollOrigin = _middleScrollPointer = origin;
-        (_middleScrollX, _middleScrollY) = TargetOffsets();
+        (_middleScrollX, _middleScrollY) = ScrollTarget();
         SetStatus(null);
         if (drag)
         {
@@ -1740,11 +1745,6 @@ public sealed partial class DocumentView : UserControl
         return true;
     }
 
-    /// <summary>The scroll offsets the view is at, or is on its way to after a ChangeView.</summary>
-    private (double X, double Y) TargetOffsets() => (
-        _pendingContentX is { } x ? x * Zoom : _scroller.HorizontalOffset,
-        _pendingContentY is { } y ? y * Zoom : _scroller.VerticalOffset);
-
     /// <summary>Ends middle-click scrolling, if it's on.</summary>
     public void StopMiddleScroll()
     {
@@ -1755,7 +1755,7 @@ public sealed partial class DocumentView : UserControl
         CompositionTarget.Rendering -= OnMiddleScrollFrame;
         _middleScrollMarker.Visibility = Visibility.Collapsed;
         ReleasePointerCaptures();
-        SetCursor(InputSystemCursorShape.Arrow);
+        UpdateToolCursor();
     }
 
     private void OnMiddleScrollFrame(object? sender, object e)
@@ -2016,6 +2016,13 @@ public sealed partial class DocumentView : UserControl
                 e.Handled = true;
             }
         }
+        if (_middleDrag && (e.KeyModifiers & VirtualKeyModifiers.Control) == 0)
+        {
+            // The wheel is the middle button on most mice, so a notch is easily turned while dragging
+            // with it. That doesn't end the drag; if the scroller scrolled, the drag goes on from there.
+            _middleDragRebase = true;
+            return;
+        }
         StopMiddleScroll();
         // Otherwise their next frame would scroll back to the offset they track.
         StopAutoScroll();
@@ -2167,12 +2174,8 @@ public sealed partial class DocumentView : UserControl
             StopAutoScroll();
             if (e.Key != _keyScrollKey) StopKeyScroll();
         }
-        if (_middleDrag && e.Key != VirtualKey.Escape)
-        {
-            // Keys don't end a drag. One may scroll the view, so the drag goes on from wherever it ends up.
-            _middleDragRebase = true;
-        }
-        else if (_middleScroll)
+        // Only Escape ends a drag. Other keys may scroll the view, and the drag goes on from there (see ScrollTo).
+        if (_middleScroll && !(_middleDrag && e.Key != VirtualKey.Escape))
         {
             StopMiddleScroll();
             if (e.Key == VirtualKey.Escape)
