@@ -918,7 +918,7 @@ public sealed partial class DocumentView : UserControl
         {
             // All three track scroll offsets in pixels of the old zoom. A selection drag goes on; its next
             // move starts auto-scrolling again from the new offsets.
-            StopMiddleScroll();
+            StopMiddleScroll(deferRelease: true);
             StopAutoScroll();
             StopKeyScroll();
             _lastZoom = zoom;
@@ -1746,7 +1746,11 @@ public sealed partial class DocumentView : UserControl
     }
 
     /// <summary>Ends middle-click scrolling, if it's on.</summary>
-    public void StopMiddleScroll()
+    /// <param name="deferRelease">
+    /// Lets go of the pointer once the current frame is done. The scroller raises ViewChanged for a pinch from inside
+    /// XAML's frame tick, where releasing capture (which raises PointerCaptureLost) is reentrancy XAML fails fast on.
+    /// </param>
+    public void StopMiddleScroll(bool deferRelease = false)
     {
         if (!_middleScroll) return;
         _middleScroll = false;
@@ -1754,7 +1758,9 @@ public sealed partial class DocumentView : UserControl
         _middleDrag = false;
         CompositionTarget.Rendering -= OnMiddleScrollFrame;
         _middleScrollMarker.Visibility = Visibility.Collapsed;
-        ReleasePointerCaptures();
+        // A middle-click scroll or drag started meanwhile holds the pointer again, for itself.
+        if (deferRelease) DispatcherQueue.TryEnqueue(() => { if (!_middleScroll) ReleasePointerCaptures(); });
+        else ReleasePointerCaptures();
         UpdateToolCursor();
     }
 
