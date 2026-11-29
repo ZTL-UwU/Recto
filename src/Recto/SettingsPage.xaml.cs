@@ -17,6 +17,11 @@ public sealed partial class SettingsPage : UserControl
     /// <summary>Following Windows ("" in the preferences), then the languages Recto has, each named in itself.</summary>
     private static readonly (string Tag, string Name)[] LanguageChoices = [("", Strings.Get("UseSystemSetting")), .. Languages.Available];
 
+    private static readonly (MiddleButtonBehavior Behavior, string Name)[] MiddleButtonChoices =
+    [
+        (MiddleButtonBehavior.Scroll, Strings.Get("MiddleButtonScroll")), (MiddleButtonBehavior.Drag, Strings.Get("MiddleButtonDrag")),
+    ];
+
     /// <summary>Set while showing the current preferences, so that doesn't count as the user changing them.</summary>
     private bool _refreshing;
 
@@ -25,6 +30,7 @@ public sealed partial class SettingsPage : UserControl
         InitializeComponent();
         foreach (var (_, name) in Themes) ThemeOptions.Items.Add(name);
         foreach (var (_, name) in LanguageChoices) LanguageBox.Items.Add(name);
+        foreach (var (_, name) in MiddleButtonChoices) MiddleButtonBox.Items.Add(name);
         var assembly = typeof(SettingsPage).Assembly;
         VersionText.Text = Strings.Format("Version", assembly.GetName().Version?.ToString(3) ?? "1.0.0");
         AboutCard.Description = assembly.GetCustomAttribute<AssemblyCopyrightAttribute>()?.Copyright.Replace("(c)", "©") ?? "";
@@ -38,6 +44,7 @@ public sealed partial class SettingsPage : UserControl
         ThemeOptions.SelectedIndex = Array.FindIndex(Themes, t => t.Theme == prefs.Theme);
         LanguageBox.SelectedIndex = Array.FindIndex(LanguageChoices, l => l.Tag == Languages.Normalize(prefs.Language));
         CornersToggle.IsOn = prefs.RoundedPageCorners;
+        MiddleButtonBox.SelectedIndex = Array.FindIndex(MiddleButtonChoices, m => m.Behavior == prefs.MiddleButton);
         HyphenatedToggle.IsOn = prefs.SearchJoinHyphenated;
         QuotesToggle.IsOn = prefs.SearchAnyQuote;
         DashesToggle.IsOn = prefs.SearchAnyDash;
@@ -80,6 +87,13 @@ public sealed partial class SettingsPage : UserControl
         AppState.Preferences.RoundedPageCorners = CornersToggle.IsOn;
         AppState.Save();
         App.ApplyPageCorners();
+    }
+
+    private void OnMiddleButtonChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_refreshing || MiddleButtonBox.SelectedIndex < 0) return;
+        AppState.Preferences.MiddleButton = MiddleButtonChoices[MiddleButtonBox.SelectedIndex].Behavior;
+        AppState.Save();
     }
 
     private void OnHyphenatedToggled(object sender, RoutedEventArgs e)

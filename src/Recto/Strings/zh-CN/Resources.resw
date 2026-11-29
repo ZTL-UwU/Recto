@@ -277,6 +277,24 @@
   <data name="CornersToggle.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>页面圆角</value>
   </data>
+  <data name="MouseHeader.Text" xml:space="preserve">
+    <value>鼠标</value>
+  </data>
+  <data name="MiddleButtonCard.Description" xml:space="preserve">
+    <value>鼠标中键在文档中的作用。</value>
+  </data>
+  <data name="MiddleButtonCard.Header" xml:space="preserve">
+    <value>鼠标中键行为</value>
+  </data>
+  <data name="MiddleButtonBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>鼠标中键行为</value>
+  </data>
+  <data name="MiddleButtonScroll" xml:space="preserve">
+    <value>朝指针方向滚动</value>
+  </data>
+  <data name="MiddleButtonDrag" xml:space="preserve">
+    <value>拖动页面</value>
+  </data>
   <data name="SearchHeader.Text" xml:space="preserve">
     <value>搜索</value>
   </data>

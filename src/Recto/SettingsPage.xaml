@@ -102,6 +102,22 @@
                     Toggled="OnCornersToggled" />
             </controls:SettingsCard>
 
+            <!--  Mouse  -->
+            <TextBlock
+                x:Uid="MouseHeader"
+                AutomationProperties.HeadingLevel="Level2"
+                Style="{StaticResource SettingsSectionHeaderStyle}" />
+            <controls:SettingsCard x:Uid="MiddleButtonCard">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE962;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ComboBox
+                    x:Name="MiddleButtonBox"
+                    x:Uid="MiddleButtonBox"
+                    MinWidth="200"
+                    SelectionChanged="OnMiddleButtonChanged" />
+            </controls:SettingsCard>
+
             <!--  Search  -->
             <TextBlock
                 x:Uid="SearchHeader"
