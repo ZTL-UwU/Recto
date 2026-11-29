@@ -704,7 +704,10 @@ public sealed unsafe partial class PdfDocument : IDisposable
                         X3 = (float)bl.X, Y3 = (float)bl.Y, X4 = (float)br.X, Y4 = (float)br.Y,
                     };
                     Native.FPDFAnnot_AppendAttachmentPoints(annot, &quad);
-                    corners.AddRange([tl, tr, bl, br]);
+                    corners.Add(tl);
+                    corners.Add(tr);
+                    corners.Add(bl);
+                    corners.Add(br);
                 }
                 var bounds = BoundsOf(corners);
                 Native.FPDFAnnot_SetRect(annot, &bounds);
