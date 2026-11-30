@@ -807,6 +807,18 @@ internal sealed partial class PageView : Canvas
         Clear(_tiles);
     }
 
+    /// <summary>Stops the renders the page is waiting for, keeping what it shows. The next <see cref="Render"/> starts them again.</summary>
+    public void StopRendering()
+    {
+        if (!BaseIsCurrent(_baseScale))
+        {
+            _baseCts?.Cancel();
+            DiscardHeldBase();
+            _baseScale = 0;
+        }
+        CancelPendingTiles();
+    }
+
     public void Release()
     {
         _baseCts?.Cancel();

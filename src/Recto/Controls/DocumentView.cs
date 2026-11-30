@@ -389,6 +389,7 @@ public sealed partial class DocumentView : UserControl
     public void RefreshPageFrames()
     {
         foreach (var view in _views.Values) view.RefreshFrame();
+        foreach (var page in _held) page.View.RefreshFrame();
     }
 
     public void Rotate(int delta)
@@ -688,7 +689,12 @@ public sealed partial class DocumentView : UserControl
         _holdLanding = _pendingContentX is not null || _pendingContentY is not null || _pendingZoom is not null;
         if (leaving is not null)
         {
-            foreach (var page in leaving) LeaveView(page.View.PageIndex);
+            foreach (var page in leaving)
+            {
+                LeaveView(page.View.PageIndex);
+                // Their renders would only hold up the pages the jump went to.
+                page.View.StopRendering();
+            }
             _holdTimer.Start();
         }
         foreach (var view in _views.Values) view.Opacity = 0;
@@ -696,6 +702,14 @@ public sealed partial class DocumentView : UserControl
 
     /// <summary>The pages that show in <paramref name="area"/>; unlike <see cref="PagesIn"/>, not the ones that only touch its edge.</summary>
     private int[] PagesOver(Rect area) => [.. PagesIn(area).Where(p => Overlaps(_pageRects[p], area))];
+
+    /// <summary>The content around <paramref name="visible"/> whose pages stay realized.</summary>
+    private static Rect KeepRect(Rect visible) =>
+        new(visible.X - visible.Width, visible.Y - visible.Height * 1.5, visible.Width * 3, visible.Height * 4);
+
+    /// <summary>Whether <paramref name="a"/> and <paramref name="b"/> share some area or an edge, as <see cref="PagesIn"/> counts pages.</summary>
+    private static bool Touches(Rect a, Rect b) =>
+        !a.IsEmpty && !b.IsEmpty && a.Left <= b.Right && b.Left <= a.Right && a.Top <= b.Bottom && b.Top <= a.Bottom;
 
     /// <summary>Whether <paramref name="a"/> and <paramref name="b"/> share some area.</summary>
     private static bool Overlaps(Rect a, Rect b) =>
@@ -728,19 +742,23 @@ public sealed partial class DocumentView : UserControl
     /// </summary>
     private void Restore(List<HeldPage> pages)
     {
+        var keep = pages.Count > 0 ? KeepRect(VisibleContentRect()) : Rect.Empty;
         foreach (var page in pages)
         {
             int index = page.View.PageIndex;
             var rect = index < _pageRects.Length ? _pageRects[index] : Rect.Empty;
-            if (rect.IsEmpty || _views.ContainsKey(index))
+            if (rect.IsEmpty || _views.ContainsKey(index) || !Touches(rect, keep))
             {
-                // Laid out no more (another row in a paged view), or drawn again meanwhile.
+                // Laid out no more (another row in a paged view), drawn again meanwhile, or so far from the view
+                // that the next realization would drop it, which may not come until the view moves.
                 LeaveView(index);
                 Discard(page.View);
                 continue;
             }
             _views[index] = page.View;
             if (rect != page.Rect) page.View.Arrange(rect, BaseScale, _rotation);
+            // What changed while it was held (search hits, the selection) didn't reach it.
+            UpdateOverlay(index);
         }
         // Made hidden while they might have been held.
         foreach (var view in _views.Values) view.Opacity = 1;
@@ -772,6 +790,39 @@ public sealed partial class DocumentView : UserControl
         Restore(held);
     }
 
+    /// <summary>
+    /// Takes page <paramref name="index"/> out of the held pages, or the ones leaving in the jump being made, if it's
+    /// back where it's laid out (a jump went back to it), to show what it shows rather than blank until drawn again.
+    /// </summary>
+    private PageView? TakeBack(int index)
+    {
+        var rect = _pageRects[index];
+        bool At(HeldPage page) => page.View.PageIndex == index && Math.Abs(page.Rect.X - rect.X) < 0.5 &&
+            Math.Abs(page.Rect.Y - rect.Y) < 0.5 && page.Rect.Width == rect.Width && page.Rect.Height == rect.Height;
+        if (_leaving is not null && _leaving.FindIndex(At) is >= 0 and var leaving)
+        {
+            var view = _leaving[leaving].View;
+            _leaving.RemoveAt(leaving);
+            if (_leaving.Count == 0) _leaving = null;
+            return view;
+        }
+        int held = _held.FindIndex(At);
+        if (held < 0) return null;
+        var back = _held[held].View;
+        _held.RemoveAt(held);
+        if (_held.Count == 0)
+        {
+            // The last one: nothing is held over the pages now.
+            _holdTimer.Stop();
+            _holdPages = [];
+            _holdLanding = false;
+            if (_leaving is null) Restore([]);
+        }
+        return back;
+    }
+
+    private bool IsHeld(int index) => _held.Exists(p => p.View.PageIndex == index);
+
     /// <summary>What <see cref="RemoveView"/> does for a page leaving the view, for one that's no longer in <see cref="_views"/>.</summary>
     private void LeaveView(int index)
     {
@@ -802,7 +853,11 @@ public sealed partial class DocumentView : UserControl
         try
         {
             var t = await document.GetTransformAsync(destination.PageIndex);
-            if (document != _document) return;
+            if (document != _document)
+            {
+                DiscardLinkTarget();
+                return;
+            }
             var p = t.Apply(destination.UserX ?? 0, destination.UserY ?? 0);
             var size = document.PageSizes[destination.PageIndex];
             GoToPage(destination.PageIndex, new Point(
@@ -812,6 +867,8 @@ public sealed partial class DocumentView : UserControl
         // Closed meanwhile, or the target page couldn't be loaded.
         catch (Exception ex) when (ex is ObjectDisposedException or InvalidDataException)
         {
+            // Not followed, so nothing takes the target page rendered ahead, which could be taken later once it's stale.
+            DiscardLinkTarget();
         }
     }
 
@@ -891,6 +948,10 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Called after the document was saved/reloaded or annotations changed on a page.</summary>
     public void InvalidatePage(int index)
     {
+        // A held page isn't in _views, so it would come back as it was.
+        if (IsHeld(index)) ReleaseHeld();
+        // A link's target rendered ahead may be from before the change.
+        DiscardLinkTarget();
         _texts.Remove(index);
         if (_views.TryGetValue(index, out var view))
         {
@@ -952,8 +1013,9 @@ public sealed partial class DocumentView : UserControl
         var target = LayoutRect(index, displayBounds);
         if (target.IsEmpty) { GoToPage(index); return; }
         double z = Zoom;
-        double vw = _scroller.ViewportWidth / z, vh = _scroller.ViewportHeight / z;
-        double left = _scroller.HorizontalOffset / z, top = _scroller.VerticalOffset / z;
+        // Where the view will be: a scroll GoToPage made hasn't landed yet.
+        var view = VisibleContentRect();
+        double vw = view.Width, vh = view.Height, left = view.X, top = view.Y;
         double? h = null, v = null;
         if (target.Top < top + 20 || target.Bottom > top + vh - 20) v = (target.Top - vh / 3) * z;
         if (target.Left < left || target.Right > left + vw) h = (target.Left - vw / 3) * z;
@@ -1279,7 +1341,7 @@ public sealed partial class DocumentView : UserControl
             _prefetchTimer.Start();
         }
         var prefetch = jumped ? visible : new Rect(visible.X, visible.Y - visible.Height * 0.75, visible.Width, visible.Height * 2.5);
-        var keep = new Rect(visible.X - visible.Width, visible.Y - visible.Height * 1.5, visible.Width * 3, visible.Height * 4);
+        var keep = KeepRect(visible);
         var wanted = PagesIn(prefetch).Take(80).ToHashSet();
         var keepSet = PagesIn(keep).ToHashSet();
 
@@ -1297,24 +1359,34 @@ public sealed partial class DocumentView : UserControl
         {
             if (!_views.TryGetValue(index, out var view))
             {
-                view = new PageView(_document, index, framed: !_presentation);
-                if (_inverted) view.SetPaperColor(Color.FromArgb(255, 30, 30, 30));
-                // Under held pages, a page shows once it's drawn: before, it would show blank through them.
-                if (_held.Count > 0 || _leaving is not null) view.Opacity = 0;
-                view.Arrange(_pageRects[index], BaseScale, _rotation);
-                _views[index] = view;
-                _host.Children.Add(view);
-                // Text comes after the bitmap: while the scroll bar is dragged, most pages are gone
-                // before PDFium gets to them, and their text would only hold up the pages that stay.
-                int page = index;
-                view.Rendered += (_, _) => EnsureText(page);
-                view.Shown += (_, _) =>
+                // A held page a jump went back to shows what it showed, rather than blank until drawn again.
+                view = TakeBack(index);
+                if (view is not null)
                 {
-                    if (_held.Count > 0 && _jumpDepth == 0 && HoldPagesShown()) ReleaseHeld();
-                    if (!_awaitingFirstPage || !IsInView(page)) return;
-                    _awaitingFirstPage = false;
-                    FirstPageShown?.Invoke(this, EventArgs.Empty);
-                };
+                    view.Arrange(_pageRects[index], BaseScale, _rotation);
+                    _views[index] = view;
+                }
+                else
+                {
+                    view = new PageView(_document, index, framed: !_presentation);
+                    if (_inverted) view.SetPaperColor(Color.FromArgb(255, 30, 30, 30));
+                    // Under held pages, a page shows once it's drawn: before, it would show blank through them.
+                    if (_held.Count > 0 || _leaving is not null) view.Opacity = 0;
+                    view.Arrange(_pageRects[index], BaseScale, _rotation);
+                    _views[index] = view;
+                    _host.Children.Add(view);
+                    // Text comes after the bitmap: while the scroll bar is dragged, most pages are gone
+                    // before PDFium gets to them, and their text would only hold up the pages that stay.
+                    int page = index;
+                    view.Rendered += (_, _) => EnsureText(page);
+                    view.Shown += (_, _) =>
+                    {
+                        if (_held.Count > 0 && _jumpDepth == 0 && HoldPagesShown()) ReleaseHeld();
+                        if (!_awaitingFirstPage || !IsInView(page)) return;
+                        _awaitingFirstPage = false;
+                        FirstPageShown?.Invoke(this, EventArgs.Empty);
+                    };
+                }
                 UpdateOverlay(index);
             }
             var rect = _pageRects[index];
@@ -1725,6 +1797,8 @@ public sealed partial class DocumentView : UserControl
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        // Presses hit the pages under held ones, so those show first.
+        ReleaseHeld();
         bool typing = _textEdit is not null;
         Focus(FocusState.Pointer);
         // OnMiddleScrollPointerPressed ends middle-click scrolling instead.
