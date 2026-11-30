@@ -5,9 +5,11 @@
     <_RectoRepoRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</_RectoRepoRoot>
     <_RectoPdfiumSkip Condition="'$(RectoPdfiumSkipDownload)' == 'true'">true</_RectoPdfiumSkip>
 
-    <!-- Resolve target RID: explicit RuntimeIdentifier wins, then Platform=ARM64, then host process architecture. -->
-    <_RectoPdfiumRid Condition="'$(RuntimeIdentifier)' == 'win-arm64' or '$(Platform)' == 'ARM64'">win-arm64</_RectoPdfiumRid>
+    <!-- Resolve target RID: explicit RuntimeIdentifier wins, then Platform, then host process architecture. -->
+    <_RectoPdfiumRid Condition="'$(RuntimeIdentifier)' == 'win-arm64'">win-arm64</_RectoPdfiumRid>
     <_RectoPdfiumRid Condition="'$(_RectoPdfiumRid)' == '' and '$(RuntimeIdentifier)' == 'win-x64'">win-x64</_RectoPdfiumRid>
+    <_RectoPdfiumRid Condition="'$(_RectoPdfiumRid)' == '' and '$(Platform)' == 'ARM64'">win-arm64</_RectoPdfiumRid>
+    <_RectoPdfiumRid Condition="'$(_RectoPdfiumRid)' == '' and '$(Platform)' == 'x64'">win-x64</_RectoPdfiumRid>
     <_RectoPdfiumRid Condition="'$(_RectoPdfiumRid)' == '' and '$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)' == 'Arm64'">win-arm64</_RectoPdfiumRid>
     <_RectoPdfiumRid Condition="'$(_RectoPdfiumRid)' == ''">win-x64</_RectoPdfiumRid>
 
@@ -34,8 +36,10 @@
     <Exec Condition="'$(_RectoPdfiumOverride)' == ''"
           Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(_RectoRepoRoot)tools\pdfium\fetch.ps1&quot; -BaseUrl &quot;$(RectoPdfiumBaseUrl)&quot; -Rid &quot;$(_RectoPdfiumRid)&quot; -Destination &quot;$(_RectoPdfiumCacheDll)&quot; -ExpectedSha256 &quot;$(_RectoPdfiumExpectedSha)&quot;" />
 
+    <!-- IfDifferent rather than PreserveNewest: switching back from a (newer) local override to the cached release DLL
+         must replace the copy in bin and publish. -->
     <ItemGroup>
-      <Content Include="$(_RectoPdfiumDllPath)" Link="$(_RectoPdfiumLink)" CopyToOutputDirectory="PreserveNewest" />
+      <Content Include="$(_RectoPdfiumDllPath)" Link="$(_RectoPdfiumLink)" CopyToOutputDirectory="IfDifferent" CopyToPublishDirectory="IfDifferent" />
     </ItemGroup>
   </Target>
 </Project>

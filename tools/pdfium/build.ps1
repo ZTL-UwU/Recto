@@ -171,27 +171,37 @@ Replace-Once (Join-Path $pdfium "build\config\compiler\BUILD.gn") `
     "    cflags = [`n               `"/O2`",`n               `"/clang:-O3`",`n             ] + common_optimize_on_cflags`n    if (current_cpu == `"x64`") {`n      cflags += [ `"/clang:-march=x86-64-v2`" ]`n    }" `
     '/clang:-march=x86-64-v2'
 
-# 5. Adapt Chromium's hardcoded Windows SDK version & NTDDI macro to the installed SDK
-$setupToolchain = Join-Path $pdfium "build\toolchain\win\setup_toolchain.py"
-$stText = Get-Content -Path $setupToolchain -Raw
+# 5. Adapt Chromium's hardcoded Windows SDK version & NTDDI macro to the installed SDK.
+#    Whether to adapt (and so build without clang modules) is decided from the committed files, not from whether this
+#    run patched them: an -SkipSync run (the ARM64 cross-compile) finds them already patched by the x64 run, and must
+#    still turn clang modules off against the same mismatched SDK.
+$buildRepo = Join-Path $pdfium "build"
+function Get-PristineBuildFile([string]$RelativePath) {
+    $text = git -C $buildRepo show "HEAD:$RelativePath" 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $text) { throw "Could not read the committed $RelativePath from $buildRepo." }
+    return ($text -join "`n")
+}
+
 $useClangModules = "true"
-if ($stText -match "SDK_VERSION\s*=\s*'([^']+)'") {
+$setupToolchain = Join-Path $buildRepo "toolchain\win\setup_toolchain.py"
+if ((Get-PristineBuildFile "toolchain/win/setup_toolchain.py") -match "SDK_VERSION\s*=\s*'([^']+)'") {
     $expectedSdk = $Matches[1]
     if (-not (Test-Path (Join-Path $sdkRoot "Include\$expectedSdk\um"))) {
         Write-Host "Adapting setup_toolchain.py SDK_VERSION $expectedSdk -> $sdkVersion"
-        $stText = $stText.Replace("SDK_VERSION = '$expectedSdk'", "SDK_VERSION = '$sdkVersion'")
+        $stText = Get-Content -Path $setupToolchain -Raw
+        $stText = [regex]::Replace($stText, "SDK_VERSION\s*=\s*'[^']+'", "SDK_VERSION = '$sdkVersion'")
         Set-Content -Path $setupToolchain -Value $stText -NoNewline
         $useClangModules = "false"
     }
 }
 
 $sdkddkver = Get-Content -Path (Join-Path $sdkRoot "Include\$sdkVersion\shared\sdkddkver.h") -Raw
-$winBuildGn = Join-Path $pdfium "build\config\win\BUILD.gn"
-$wbText = Get-Content -Path $winBuildGn -Raw
-if ($wbText -match 'NTDDI_VERSION=(NTDDI_[A-Z0-9_]+)') {
+$winBuildGn = Join-Path $buildRepo "config\win\BUILD.gn"
+if ((Get-PristineBuildFile "config/win/BUILD.gn") -match 'NTDDI_VERSION=(NTDDI_[A-Z0-9_]+)') {
     $macro = $Matches[1]
     if (-not $sdkddkver.Contains("#define $macro")) {
         Write-Host "Adapting $macro -> NTDDI_WIN11_GE for SDK $sdkVersion"
+        $wbText = Get-Content -Path $winBuildGn -Raw
         $wbText = $wbText.Replace("NTDDI_VERSION=$macro", "NTDDI_VERSION=NTDDI_WIN11_GE")
         Set-Content -Path $winBuildGn -Value $wbText -NoNewline
         $useClangModules = "false"
@@ -350,11 +360,15 @@ $licenseMap = @{
     "simdutf.txt"                = "third_party\simdutf\LICENSE"
     "zlib.txt"                   = "third_party\zlib\LICENSE"
 }
+# A missing source means upstream moved or dropped a license file. Fail instead of shipping without it: the bump PR
+# replaces licenses/PDFium with exactly what is staged here, and build.yml checks against that same folder.
+$missingLicenses = @($licenseMap.GetEnumerator() | Where-Object { -not (Test-Path (Join-Path $pdfium $_.Value)) } |
+    ForEach-Object { "$($_.Key) <- $($_.Value)" })
+if ($missingLicenses.Count -gt 0) {
+    throw "License files not found in the PDFium checkout; update `$licenseMap in tools/pdfium/build.ps1:`n  $($missingLicenses -join "`n  ")"
+}
 foreach ($kv in $licenseMap.GetEnumerator()) {
-    $src = Join-Path $pdfium $kv.Value
-    if (Test-Path $src) {
-        Copy-Item $src (Join-Path $stageDir "licenses\$($kv.Key)")
-    }
+    Copy-Item (Join-Path $pdfium $kv.Value) (Join-Path $stageDir "licenses\$($kv.Key)")
 }
 
 $zipPath = Join-Path $OutDir "pdfium-$rid.zip"

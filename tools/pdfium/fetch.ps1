@@ -13,6 +13,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+if (-not $ExpectedSha256) {
+    throw "No SHA-256 is pinned for the $Rid pdfium.dll (RectoPdfiumSha256$(if ($Rid -eq 'win-arm64') { 'WinArm64' } else { 'WinX64' }) in build/Pdfium.props). Pin the hash from the 'Build PDFium' release, or pass -p:RectoPdfiumDll=<path> to use a local pdfium.dll."
+}
+
 $expectedMachine = if ($Rid -eq "win-arm64") { 0xAA64 } else { 0x8664 }
 
 function Test-PdfiumDll([string]$Path) {
@@ -25,13 +29,8 @@ function Test-PdfiumDll([string]$Path) {
     if ($machine -ne $expectedMachine) {
         throw ("{0} is for machine 0x{1:X4}, expected 0x{2:X4} ({3})." -f $Path, $machine, $expectedMachine, $Rid)
     }
-    if ($ExpectedSha256) {
-        $actual = (Get-FileHash -Path $Path -Algorithm SHA256).Hash
-        if ($actual -ne $ExpectedSha256.ToUpperInvariant()) {
-            return $false
-        }
-    }
-    return $true
+    $actual = (Get-FileHash -Path $Path -Algorithm SHA256).Hash
+    return $actual -eq $ExpectedSha256.Trim().ToUpperInvariant()
 }
 
 # Fast path without acquiring the mutex when the cached DLL already matches.

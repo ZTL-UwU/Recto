@@ -19,6 +19,11 @@ on:
         type: boolean
         required: false
         default: true
+      overwrite_release:
+        description: "Replace the assets of an existing pdfium-<version> release (builds pinned to its old SHA-256s will fail)"
+        type: boolean
+        required: false
+        default: false
       create_pr:
         description: "Open or update a PR bumping build/Pdfium.props and licenses/PDFium/"
         type: boolean
@@ -28,6 +33,8 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  # To dispatch build.yml on the bump PR branch when no PDFIUM_PR_TOKEN secret is configured (see the PR step).
+  actions: write
 
 concurrency:
   group: build-pdfium
@@ -52,6 +59,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_BRANCH: ${{ inputs.branch }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_OVERWRITE: ${{ inputs.overwrite_release }}
         run: |
           set -euo pipefail
 
@@ -104,29 +113,34 @@ jobs:
           fi
 
           SHOULD_BUILD="true"
-          if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
-            if [[ "$BRANCH" =~ ^chromium/[0-9]+$ && "$CURRENT_BRANCH" =~ ^chromium/[0-9]+$ ]]; then
-              TARGET_NUM="${BRANCH#chromium/}"
-              CURRENT_NUM="${CURRENT_BRANCH#chromium/}"
-              if (( TARGET_NUM < CURRENT_NUM )); then
-                echo "Repo already pins newer branch ${CURRENT_BRANCH} (> ${BRANCH}); skipping."
-                SHOULD_BUILD="false"
-              fi
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" && "$BRANCH" =~ ^chromium/[0-9]+$ && "$CURRENT_BRANCH" =~ ^chromium/[0-9]+$ ]]; then
+            TARGET_NUM="${BRANCH#chromium/}"
+            CURRENT_NUM="${CURRENT_BRANCH#chromium/}"
+            if (( TARGET_NUM < CURRENT_NUM )); then
+              echo "Repo already pins newer branch ${CURRENT_BRANCH} (> ${BRANCH}); skipping."
+              SHOULD_BUILD="false"
             fi
+          fi
 
-            if [[ "$SHOULD_BUILD" == "true" ]]; then
-              TAG="pdfium-${VERSION}"
-              HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
-                -H "Accept: application/vnd.github+json" \
-                "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")
-              if [[ "$HTTP_CODE" == "200" ]]; then
+          # A published release is never replaced implicitly: builds pin its DLLs' SHA-256s, and PGO + LTO rebuilds
+          # aren't bit-for-bit reproducible. Scheduled runs skip; manual runs that publish need overwrite_release.
+          if [[ "$SHOULD_BUILD" == "true" && ( "${GITHUB_EVENT_NAME}" == "schedule" || "${INPUT_PUBLISH}" == "true" ) ]]; then
+            TAG="pdfium-${VERSION}"
+            HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")
+            if [[ "$HTTP_CODE" == "200" ]]; then
+              if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
                 echo "Release ${TAG} is already published; skipping."
                 SHOULD_BUILD="false"
-              elif [[ "$HTTP_CODE" != "404" ]]; then
-                echo "::error::Unexpected HTTP ${HTTP_CODE} checking release tag ${TAG}."
+              elif [[ "${INPUT_OVERWRITE}" != "true" ]]; then
+                echo "::error::Release ${TAG} already exists. Set overwrite_release to replace its assets, or choose another version."
                 exit 1
               fi
+            elif [[ "$HTTP_CODE" != "404" ]]; then
+              echo "::error::Unexpected HTTP ${HTTP_CODE} checking release tag ${TAG}."
+              exit 1
             fi
           fi
 
@@ -143,7 +157,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
+      # The PR step pushes with these credentials. Pushes and PRs made with github.token don't trigger other workflows,
+      # so an optional PDFIUM_PR_TOKEN secret (a PAT or app token with contents + pull-requests write) lets build.yml run
+      # on the bump PR as usual; without it, the PR step dispatches build.yml on the PR branch instead.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          token: ${{ secrets.PDFIUM_PR_TOKEN || github.token }}
 
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
@@ -241,6 +260,8 @@ jobs:
 
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
+            # The check job only lets an existing release through when overwrite_release is set.
+            if ("${{ inputs.overwrite_release }}" -ne "true") { throw "Release $tag already exists and overwrite_release is not set." }
             gh release upload $tag `
               "out/pdfium-release/pdfium-win-x64.zip" `
               "out/pdfium-release/pdfium-win-arm64.zip" `
@@ -262,7 +283,8 @@ jobs:
         if: (github.event_name == 'schedule' || inputs.create_pr) && (github.event_name == 'schedule' || inputs.publish_release)
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.PDFIUM_PR_TOKEN || github.token }}
+          HAS_PR_TOKEN: ${{ secrets.PDFIUM_PR_TOKEN != '' }}
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
@@ -279,29 +301,44 @@ jobs:
           # Update build/Pdfium.props preserving UTF-8 without BOM and existing formatting.
           $propsPath = (Resolve-Path "build/Pdfium.props").Path
           $props = [IO.File]::ReadAllText($propsPath)
+          $oldBranch = [regex]::Match($props, '<RectoPdfiumBranch>([^<]*)</RectoPdfiumBranch>').Groups[1].Value
+          $oldVersion = [regex]::Match($props, '<RectoPdfiumVersion>([^<]*)</RectoPdfiumVersion>').Groups[1].Value
           $props = [regex]::Replace($props, '<RectoPdfiumBranch>[^<]*</RectoPdfiumBranch>', "<RectoPdfiumBranch>$branch</RectoPdfiumBranch>")
           $props = [regex]::Replace($props, '<RectoPdfiumVersion>[^<]*</RectoPdfiumVersion>', "<RectoPdfiumVersion>$version</RectoPdfiumVersion>")
           $props = [regex]::Replace($props, '<RectoPdfiumSha256WinX64>[^<]*</RectoPdfiumSha256WinX64>', "<RectoPdfiumSha256WinX64>$x64Sha</RectoPdfiumSha256WinX64>")
           $props = [regex]::Replace($props, '<RectoPdfiumSha256WinArm64>[^<]*</RectoPdfiumSha256WinArm64>', "<RectoPdfiumSha256WinArm64>$armSha</RectoPdfiumSha256WinArm64>")
           [IO.File]::WriteAllText($propsPath, $props, (New-Object Text.UTF8Encoding($false)))
 
+          # The shipped notices name the PDFium branch and version; keep them in step with the pin.
+          $noticesPath = (Resolve-Path "THIRD-PARTY-NOTICES.md").Path
+          $notices = [IO.File]::ReadAllText($noticesPath)
+          if ($oldBranch -ne $branch) {
+            if (-not $notices.Contains("``$oldBranch``")) { throw "THIRD-PARTY-NOTICES.md doesn't mention ``$oldBranch``; update it by hand." }
+            $notices = $notices.Replace("``$oldBranch``", "``$branch``")
+          }
+          if ($oldVersion -ne $version) {
+            if (-not $notices.Contains("``$oldVersion``")) { throw "THIRD-PARTY-NOTICES.md doesn't mention ``$oldVersion``; update it by hand." }
+            $notices = $notices.Replace("``$oldVersion``", "``$version``")
+          }
+          [IO.File]::WriteAllText($noticesPath, $notices, (New-Object Text.UTF8Encoding($false)))
+
           # Refresh bundled PDFium third-party license texts from the newly built release.
           $stagedLicenses = "out/pdfium-build/stage_win-x64/licenses"
-          if (Test-Path $stagedLicenses) {
-            Get-ChildItem "licenses/PDFium" -File -ErrorAction SilentlyContinue | Remove-Item -Force
-            Copy-Item (Join-Path $stagedLicenses "*") "licenses/PDFium/" -Force
-          }
+          if (-not (Test-Path $stagedLicenses)) { throw "Staged license texts not found at $stagedLicenses." }
+          Get-ChildItem "licenses/PDFium" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+          Copy-Item (Join-Path $stagedLicenses "*") "licenses/PDFium/" -Force
 
-          $changes = git status --porcelain -- build/Pdfium.props licenses/PDFium
+          $paths = "build/Pdfium.props", "THIRD-PARTY-NOTICES.md", "licenses/PDFium"
+          $changes = git status --porcelain -- @paths
           if (-not $changes) {
-            Write-Host "build/Pdfium.props and licenses/PDFium/ are already up to date."
+            Write-Host "build/Pdfium.props, THIRD-PARTY-NOTICES.md and licenses/PDFium/ are already up to date."
             exit 0
           }
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B $prBranch
-          git add -- build/Pdfium.props licenses/PDFium
+          git add -- @paths
           git commit -m "Bump PDFium to $version ($branch)"
           git push --force origin "HEAD:refs/heads/$prBranch"
 
@@ -313,18 +350,25 @@ jobs:
           - Release: $releaseUrl
           - **win-x64** (PGO + ThinLTO + ``-O3`` + SSE4.2): ``$x64Sha``
           - **win-arm64** (PGO + ThinLTO + ``-O3``): ``$armSha``
-          - Smoke-tested against ``Recto.Tests`` during the build workflow.
+          - The win-x64 DLL passed ``Recto.Tests`` in the Build PDFium workflow. The **Build** workflow publishes both architectures from this branch, checks the DLLs' PE machine and the license files, and runs the tests.
           "@
           $bodyFile = "out/pdfium-release/pr-body.md"
           Set-Content -Path $bodyFile -Value $prBody -Encoding UTF8
 
           $existingPr = gh pr list --head $prBranch --state open --json number --jq '.[0].number'
           if ($existingPr) {
-            gh pr edit $existingPr --title $prTitle --body-file $bodyFile
-            $prUrl = gh pr view $existingPr --json url --jq '.url'
+            # gh pr edit fails on this repo with a Projects (classic) GraphQL deprecation error; the REST API doesn't.
+            $prUrl = gh api -X PATCH "repos/${{ github.repository }}/pulls/$existingPr" -f "title=$prTitle" -F "body=@$bodyFile" --jq '.html_url'
           }
           else {
             $prUrl = gh pr create --base $baseBranch --head $prBranch --title $prTitle --body-file $bodyFile
           }
           Write-Host "PR ready: $prUrl"
           "Pull request: $prUrl" >> $env:GITHUB_STEP_SUMMARY
+
+          # Pushes and PRs made with github.token don't trigger workflows, but workflow_dispatch does.
+          if ($env:HAS_PR_TOKEN -ne "true") {
+            $env:GH_TOKEN = "${{ github.token }}"
+            gh workflow run build.yml --repo "${{ github.repository }}" --ref $prBranch
+            "Dispatched the Build workflow on ``$prBranch`` (no PDFIUM_PR_TOKEN secret)." >> $env:GITHUB_STEP_SUMMARY
+          }
