@@ -100,6 +100,7 @@ public sealed partial class MainWindow : Window
     private bool _hasOutline;
     private bool _hasAttachments;
     private bool _settingsOpen;
+    private SettingsPage? _settingsView;
     /// <summary>Print dialogs (Recto's or Windows') that are open or still sending the document to the printer.</summary>
     private int _printing;
     /// <summary>Recto's print dialog, while it's open or waiting for its turn; there's one at a time.</summary>
@@ -2104,22 +2105,25 @@ public sealed partial class MainWindow : Window
         if (_fullscreen) SetFullscreen(false);
         Viewer.StopMiddleScroll();
         _settingsOpen = true;
-        if (SettingsView is null)
+        if (_settingsView is null)
         {
-            Root.FindName(nameof(SettingsView));
+            // Built on first open rather than via x:Load="False", which FindName doesn't realize on a Window.
+            _settingsView = new SettingsPage { Visibility = Visibility.Collapsed };
+            Grid.SetRow(_settingsView, 1);
             // The mouse back button leaves Settings, as in other apps.
-            SettingsView!.PointerPressed += (_, e) =>
+            _settingsView.PointerPressed += (_, e) =>
             {
-                if (!e.GetCurrentPoint(SettingsView).Properties.IsXButton1Pressed) return;
+                if (!e.GetCurrentPoint(_settingsView).Properties.IsXButton1Pressed) return;
                 CloseSettings();
                 e.Handled = true;
             };
+            Root.Children.Insert(Root.Children.IndexOf(DocumentLayout) + 1, _settingsView);
         }
-        SettingsView.Refresh();
+        _settingsView.Refresh();
         ShowCurrentView();
         UpdateChrome();
-        SettingsView.UpdateLayout();
-        if (FocusManager.FindFirstFocusableElement(SettingsView) is Control first) first.Focus(FocusState.Programmatic);
+        _settingsView.UpdateLayout();
+        if (FocusManager.FindFirstFocusableElement(_settingsView) is Control first) first.Focus(FocusState.Programmatic);
     }
 
     private void CloseSettings()
@@ -2138,7 +2142,7 @@ public sealed partial class MainWindow : Window
     private void ShowCurrentView()
     {
         // Not loaded until Settings first opens.
-        if (SettingsView is not null) SettingsView.Visibility = _settingsOpen ? Visibility.Visible : Visibility.Collapsed;
+        if (_settingsView is not null) _settingsView.Visibility = _settingsOpen ? Visibility.Visible : Visibility.Collapsed;
         StartView.Visibility = !_settingsOpen && _document is null && !_hideStartPage ? Visibility.Visible : Visibility.Collapsed;
         DocumentLayout.Visibility = !_settingsOpen && _document is not null ? Visibility.Visible : Visibility.Collapsed;
         RefreshRecentIfShown();

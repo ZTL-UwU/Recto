@@ -1,4 +1,5 @@
 using System.Reflection;
+using Recto.Pdf;
 using Recto.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -34,6 +35,15 @@ public sealed partial class SettingsPage : UserControl
         var assembly = typeof(SettingsPage).Assembly;
         VersionText.Text = Strings.Format("Version", assembly.GetName().Version?.ToString(3) ?? "1.0.0");
         AboutCard.Description = assembly.GetCustomAttribute<AssemblyCopyrightAttribute>()?.Copyright.Replace("(c)", "©") ?? "";
+        if (PdfiumInfo.Current is { } pdfium)
+        {
+            PdfiumVersionText.Text = pdfium.DisplayVersion;
+            PdfiumCard.Description = pdfium.Details ?? Strings.Get("PdfiumDescription");
+        }
+        else
+        {
+            PdfiumCard.Visibility = Visibility.Collapsed;
+        }
     }
 
     /// <summary>Shows the current preferences, which another window may have changed, from the top.</summary>
