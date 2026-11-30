@@ -17,7 +17,8 @@ const string Usage = """
               File Explorer thumbnail handlers (Recto's, Acrobat's, SumatraPDF's and PowerToys') making thumbnails of them.
               --viewer or --thumbnail to measure only that part.
               --apps Recto,Edge,Firefox,Acrobat,Sumatra,Folio,PowerToys   --runs 5   --warmup 1   --recto <exe>   --folio <exe>
-              --thumbnail-size 256   --close-running   --save-frames   --settle 5   --timeout 60   --out <dir>
+              --pdf <files or folders>   --pdf-skip Firefox,Acrobat   --thumbnail-size 256   --close-running   --save-frames   --settle 5
+              --timeout 60   --out <dir>
       chart   Redraws a bench chart: chart <results.json> [--apps Recto,Edge] [--out <png>]
       icon    Rebuilds src/Recto/Assets/AppIcon.* and the package logos from tools/Recto.Tools/AppIcon.
       pgo-train  Runs Recto's PDFium workload to record a PGO profile, with the instrumented pdfium.dll this tool

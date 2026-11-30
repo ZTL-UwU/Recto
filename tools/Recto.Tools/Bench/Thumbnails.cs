@@ -148,7 +148,7 @@ internal static class Thumbnails
                 string label = run <= 0 ? "warmup" : $"run {run}/{settings.Runs}";
                 foreach (var document in documents)
                 {
-                    foreach (var host in hosts)
+                    foreach (var host in hosts.Where(h => !document.Skipped.Contains(h.Handler.Name)))
                     {
                         string name = host.Handler.Name;
                         // Saved once, to check what was measured.

@@ -35,10 +35,10 @@ internal static class BenchCommand
         // Explorer's Large icons view.
         int thumbnailSize = (int)options.Number("thumbnail-size", 256);
         if (thumbnailSize is < 1 or > 10000) throw new ToolException("--thumbnail-size must be from 1 to 10000 pixels.");
-        var names = (options.List("apps") ?? All)
-            .Select(n => All.FirstOrDefault(a => a.Equals(n, StringComparison.OrdinalIgnoreCase))
-                ?? throw new ToolException($"Unknown app '{n}'; pick from {string.Join(", ", All)}."))
-            .Distinct().ToList();
+        var names = (options.List("apps") ?? All).Select(AppName).Distinct().ToList();
+        var pdfs = options.List("pdf");
+        var pdfSkip = (options.List("pdf-skip") ?? []).Select(AppName).Distinct().ToList();
+        if (pdfSkip.Count > 0 && pdfs is null) throw new ToolException("--pdf-skip only applies to --pdf documents; there are none.");
         string? rectoOption = options.String("recto");
         string recto = rectoOption is not null ? Path.GetFullPath(rectoOption) : Repo.Path("out", "bench", "recto", "Recto.exe");
         if (rectoOption is not null && !File.Exists(recto)) throw new ToolException($"{recto} doesn't exist.");
@@ -83,7 +83,7 @@ internal static class BenchCommand
             }
             if (viewers.Count == 0 && handlers.Count == 0) throw new ToolException("None of the apps are installed.");
 
-            var documents = await Documents.PrepareAsync();
+            var documents = await Documents.PrepareAsync(pdfs, pdfSkip);
             Directory.CreateDirectory(outDir);
             var runs = viewers.Count > 0 ? await MeasureAsync(viewers, documents, settings, outDir, saveFrames) : [];
             var (thumbnails, coldThumbnails) = handlers.Count > 0 ? Thumbnails.Measure(handlers, documents, settings, thumbnailSize, outDir) : ([], []);
@@ -99,11 +99,13 @@ internal static class BenchCommand
                 Runs = settings.Runs,
                 Warmup = settings.Warmup,
                 SettleSeconds = settings.SettleSeconds,
-                Documents = documents.Select(d => new DocumentInfo(d.Id, d.Name, d.Pages)).ToList(),
-                Results = documents.SelectMany(d => viewers.Select(v => Summary.Of(v.Name, d.Id, runs[(v.Name, d.Id)]))).ToList(),
+                Documents = documents.Select(d => new DocumentInfo(d.Id, d.Name, d.Pages, d.Skipped.Count > 0 ? [.. d.Skipped] : null)).ToList(),
+                Results = documents.SelectMany(d => viewers.Where(v => !d.Skipped.Contains(v.Name))
+                    .Select(v => Summary.Of(v.Name, d.Id, runs[(v.Name, d.Id)]))).ToList(),
                 Versions = versions,
                 ThumbnailSize = handlers.Count > 0 ? thumbnailSize : null,
-                Thumbnails = handlers.Count > 0 ? documents.SelectMany(d => handlers.Select(h => ThumbnailSummary.Of(h.Name, d.Id, thumbnails[(h.Name, d.Id)]))).ToList() : null,
+                Thumbnails = handlers.Count > 0 ? documents.SelectMany(d => handlers.Where(h => !d.Skipped.Contains(h.Name))
+                    .Select(h => ThumbnailSummary.Of(h.Name, d.Id, thumbnails[(h.Name, d.Id)]))).ToList() : null,
                 ThumbnailColdMs = handlers.Count > 0 ? coldThumbnails : null,
             };
             string json = Path.Combine(outDir, "results.json");
@@ -123,6 +125,9 @@ internal static class BenchCommand
             foreach (var viewer in viewers) viewer.Dispose();
         }
     }
+
+    private static string AppName(string name) => All.FirstOrDefault(a => a.Equals(name, StringComparison.OrdinalIgnoreCase))
+        ?? throw new ToolException($"Unknown app '{name}'; pick from {string.Join(", ", All)}.");
 
     /// <summary>Viewers that are already running would take the file instead of a new process starting.</summary>
     private static void CloseRunning(List<Viewer> viewers, bool close)
@@ -180,7 +185,7 @@ internal static class BenchCommand
                 string label = run <= 0 ? "warmup" : $"run {run}/{settings.Runs}";
                 foreach (var document in documents)
                 {
-                    foreach (var viewer in viewers)
+                    foreach (var viewer in viewers.Where(v => !document.Skipped.Contains(v.Name)))
                     {
                         string? frame = saveFrames ? Path.Combine(outDir, "frames", $"{viewer.Name}-{document.Id}-{label.Replace('/', '-').Replace(' ', '-')}.png") : null;
                         if (!warnedLocked && Native.IsSessionLocked())

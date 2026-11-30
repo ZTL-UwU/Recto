@@ -17,10 +17,10 @@ dotnet build src/Recto/Recto.csproj -c Release
 ## Performance
 
 <p align="center">
-  <img alt="Time to first page and memory use of Recto, Microsoft Edge, Adobe Acrobat and SumatraPDF, and File Explorer thumbnail time of Recto and PowerToys" src="./.github/assets/benchmark.png" />
+  <img alt="Time to first page and memory use of Recto, Microsoft Edge, Firefox, Adobe Acrobat and SumatraPDF, and File Explorer thumbnail time of Recto, Adobe Acrobat, SumatraPDF and PowerToys, on a 2-page document, a 1,000-page document and the 197,992-page Undying Dusk" src="./.github/assets/benchmark.png" />
 </p>
 
-Measured with the [benchmark tool](docs/tools.md#benchmark). It's not a rigorous benchmark: an app can't be asked when its first page is ready, so the tool watches the screen for it and the times are only approximate. Take the numbers with a grain of salt. They reflect the overall experience more than exact speed.
+Measured with the [benchmark tool](docs/tools.md#benchmark). The third document is Undying Dusk, a game made as a 197,992-page PDF; the apps marked skipped were not run on it. It's not a rigorous benchmark: an app can't be asked when its first page is ready, so the tool watches the screen for it and the times are only approximate. Take the numbers with a grain of salt. They reflect the overall experience more than exact speed.
 
 ## Credits
 

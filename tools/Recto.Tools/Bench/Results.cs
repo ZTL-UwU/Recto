@@ -60,7 +60,8 @@ internal sealed record BenchResults
     }
 }
 
-internal sealed record DocumentInfo(string Id, string Name, int Pages);
+/// <param name="Skipped">Apps not run on the document (--pdf-skip); null if none.</param>
+internal sealed record DocumentInfo(string Id, string Name, int Pages, string[]? Skipped = null);
 
 /// <summary>Medians over the successful runs of one viewer on one document.</summary>
 internal sealed record Summary(string App, string Document, int Succeeded, int Runs,

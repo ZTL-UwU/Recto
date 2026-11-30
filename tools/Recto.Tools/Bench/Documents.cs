@@ -1,14 +1,20 @@
+using System.Security.Cryptography;
 using System.Text;
 using static Recto.Tools.Bench.PdfWriter;
 
 namespace Recto.Tools.Bench;
 
 /// <summary>A benchmark document.</summary>
-internal sealed record BenchDocument(string Id, string Name, int Pages, string Path);
+internal sealed record BenchDocument(string Id, string Name, int Pages, string Path)
+{
+    /// <summary>Apps not run on it (--pdf-skip).</summary>
+    public IReadOnlyList<string> Skipped { get; init; } = [];
+}
 
 /// <summary>
 /// Generates the benchmark documents into out\bench\documents. They're the same every time; page 1 of each has
-/// a pure magenta band across its top fifth, drawn after everything else, which the benchmark watches for.
+/// a pure magenta band across its top fifth, drawn after everything else, which the benchmark watches for. PDFs
+/// passed with --pdf are measured too, from copies with the band added (see <see cref="Marker"/>).
 /// </summary>
 internal static class Documents
 {
@@ -28,7 +34,9 @@ internal static class Documents
         "window", "index", "map", "contour", "survey", "river", "valley", "ridge", "coast", "season", "measure", "report",
     ];
 
-    public static async Task<List<BenchDocument>> PrepareAsync()
+    /// <param name="extra">PDFs, or folders of them, to measure after the generated documents.</param>
+    /// <param name="skip">Apps not to run on <paramref name="extra"/>.</param>
+    public static async Task<List<BenchDocument>> PrepareAsync(IEnumerable<string>? extra = null, IReadOnlyList<string>? skip = null)
     {
         string folder = Repo.Path("out", "bench", "documents", $"v{Version}");
         Directory.CreateDirectory(folder);
@@ -45,7 +53,58 @@ internal static class Documents
             else await WriteHeavyAsync(temp);
             File.Move(temp, document.Path, overwrite: true);
         }
+        foreach (var source in ExpandPdfs(extra ?? []))
+            documents.Add(PrepareExtra(source, documents.Select(d => d.Id).ToHashSet(StringComparer.OrdinalIgnoreCase)) with { Skipped = skip ?? [] });
         return documents;
+    }
+
+    private static IEnumerable<string> ExpandPdfs(IEnumerable<string> paths)
+    {
+        foreach (var path in paths.Select(Path.GetFullPath))
+        {
+            if (Directory.Exists(path))
+            {
+                var pdfs = Directory.EnumerateFiles(path, "*.pdf").Order(StringComparer.OrdinalIgnoreCase).ToList();
+                if (pdfs.Count == 0) throw new ToolException($"{path} has no PDFs.");
+                foreach (var pdf in pdfs) yield return pdf;
+            }
+            else if (File.Exists(path)) yield return path;
+            else throw new ToolException($"{path} doesn't exist.");
+        }
+    }
+
+    /// <summary>
+    /// A copy of <paramref name="source"/> with the marker band, in out\bench\documents\extra\&lt;hash&gt;, under the
+    /// source's name, which viewers show. The folder is named after the source's path, size and time, so the copy is
+    /// made again when the source changes.
+    /// </summary>
+    private static BenchDocument PrepareExtra(string source, HashSet<string> taken)
+    {
+        string name = Path.GetFileNameWithoutExtension(source);
+        string id = new string(name.ToLowerInvariant().Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-').ToArray()).Trim('-');
+        if (id.Length == 0) id = "pdf";
+        string unique = id;
+        for (int i = 2; taken.Contains(unique); i++) unique = $"{id}-{i}";
+
+        var info = new FileInfo(source);
+        string key = $"{source.ToUpperInvariant()}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+        string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..12];
+        string folder = Repo.Path("out", "bench", "documents", "extra", hash);
+        Directory.CreateDirectory(folder);
+        string copy = Path.Combine(folder, Path.GetFileName(source));
+        int pages;
+        if (File.Exists(copy))
+        {
+            pages = Marker.CountPages(copy);
+        }
+        else
+        {
+            Console.WriteLine($"Adding the marker to page 1 of {source}...");
+            string temp = copy + ".tmp";
+            pages = Marker.Mark(source, temp);
+            File.Move(temp, copy, overwrite: true);
+        }
+        return new BenchDocument(unique, $"{name} · {pages:N0} {(pages == 1 ? "page" : "pages")}", pages, copy);
     }
 
     /// <summary>Two pages of text in the standard fonts.</summary>

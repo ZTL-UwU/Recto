@@ -139,8 +139,9 @@ internal static class Chart
                 }
                 else
                 {
-                    svg.Append($"""<text x="{N(X(0) + 8)}" y="{N(center + 4.5)}" font-size="12.5" font-style="italic" fill="#a3afc0">no result</text>""");
-                    values.Add($"{app} no result");
+                    string missing = document.Skipped?.Contains(app) == true ? "skipped" : "no result";
+                    svg.Append($"""<text x="{N(X(0) + 8)}" y="{N(center + 4.5)}" font-size="12.5" font-style="italic" fill="#a3afc0">{missing}</text>""");
+                    values.Add($"{app} {missing}");
                 }
             }
             description.Add($"{document.Name}: {string.Join(", ", values)}");
