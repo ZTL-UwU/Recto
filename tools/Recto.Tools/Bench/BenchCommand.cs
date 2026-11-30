@@ -110,7 +110,8 @@ internal static class BenchCommand
             results.Save(json);
             PrintSummary(results);
             string chart = Path.Combine(outDir, "chart.png");
-            Chart.Render(results, names, chart);
+            var charted = options.List("apps") is null ? names.Except(Chart.HiddenByDefault).ToList() : names;
+            Chart.Render(results, charted, chart);
             Console.WriteLine();
             if (viewers.Count > 0) Console.WriteLine($"Every run:  {Path.Combine(outDir, "runs.csv")}");
             if (handlers.Count > 0) Console.WriteLine($"Thumbnails: {Path.Combine(outDir, "thumbnails.csv")}, and each handler's in {Path.Combine(outDir, "thumbnails")}");
@@ -290,7 +291,7 @@ internal static class ChartCommand
         var apps = options.List("apps")?
             .Select(a => available.FirstOrDefault(x => x.Equals(a, StringComparison.OrdinalIgnoreCase))
                 ?? throw new ToolException($"{json} has no results for {a}; it has {string.Join(", ", available)}."))
-            .ToList() ?? available;
+            .ToList() ?? available.Except(Chart.HiddenByDefault).ToList();
         string png = Path.GetFullPath(options.String("out") ?? Path.Combine(Path.GetDirectoryName(json)!, "chart.png"));
         Chart.Render(results, apps, png);
         Console.WriteLine($"Chart: {png}");

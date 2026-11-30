@@ -13,6 +13,9 @@ internal static class Chart
     // 36 px padding left and right.
     private const int Width = 1080, PanelWidth = Width - 36 - 36;
 
+    /// <summary>Apps measured but left out of the chart unless --apps names them.</summary>
+    public static readonly string[] HiddenByDefault = ["Folio"];
+
     public static void Render(BenchResults results, IReadOnlyList<string> apps, string png)
     {
         var viewers = apps.Where(a => results.Results.Any(r => r.App == a)).ToList();

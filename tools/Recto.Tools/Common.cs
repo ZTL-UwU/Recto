@@ -171,6 +171,10 @@ internal static class Apps
         @"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
         @"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe");
 
+    public static string? Firefox() => FromAppPaths("firefox.exe") ?? FirstExisting(
+        @"%ProgramFiles%\Mozilla Firefox\firefox.exe",
+        @"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe");
+
     public static string? Sumatra() => FromAppPaths("SumatraPDF.exe") ?? FirstExisting(
         @"%LOCALAPPDATA%\SumatraPDF\SumatraPDF.exe",
         @"%ProgramFiles%\SumatraPDF\SumatraPDF.exe",
