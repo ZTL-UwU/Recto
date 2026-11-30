@@ -4,11 +4,10 @@ Recto ships with the components below. The build copies this file and the licens
 
 ## PDFium
 
-- Package: `bblanchon.PDFium.Win32` 160.0.8179, built from PDFium branch `chromium/8179`.
+- Built from PDFium branch `chromium/8179` (`160.0.8179`) by Recto's own `Build PDFium` workflow (`.github/workflows/pdfium.yml`).
 - License: BSD-3-Clause, plus Apache-2.0 for parts of the code. Full text: [`licenses/PDFium/pdfium.txt`](licenses/PDFium/pdfium.txt).
-- The binaries are built by Benoît Blanchon's pdfium-binaries (<https://github.com/bblanchon/pdfium-binaries>), MIT: [`licenses/PDFium/pdfium-binaries.txt`](licenses/PDFium/pdfium-binaries.txt).
 
-`pdfium.dll` has these libraries from the PDFium tree built in. Their license texts are in [`licenses/PDFium`](licenses/PDFium), copied verbatim from the `licenses` folder of the pdfium-binaries `chromium/8179` release for Windows, whose `pdfium.dll` is identical to the one in the NuGet package; that folder lists what the build links.
+`pdfium.dll` has these libraries from the PDFium tree built in. Their license texts are in [`licenses/PDFium`](licenses/PDFium), collected from the `chromium/8179` PDFium checkout by `tools/pdfium/build.ps1`; that folder lists what the build links.
 
 | Library | License | Text |
 | --- | --- | --- |
@@ -28,7 +27,7 @@ Recto ships with the components below. The build copies this file and the licens
 | simdutf | MIT | `simdutf.txt` |
 | zlib | zlib License | `zlib.txt` |
 
-When PDFium is updated, take the `licenses` folder from the pdfium-binaries release of the same build again.
+When PDFium is updated, copy the `licenses` folder from the new `pdfium-<version>` GitHub Release into `licenses/PDFium`.
 
 ## .NET
 

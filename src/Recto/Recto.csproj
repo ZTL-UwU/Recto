@@ -133,13 +133,13 @@
     <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="$(WindowsAppSdkVersion)" />
     <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="$(WindowsAppSdkVersion)" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Base" Version="$(WindowsAppSdkVersion)" />
-    <PackageReference Include="bblanchon.PDFium.Win32" Version="160.0.8179" />
   </ItemGroup>
+  <Import Project="..\..\build\Pdfium.targets" />
   <!-- License texts that have to ship with the binaries. See THIRD-PARTY-NOTICES.md. -->
   <ItemGroup>
     <Content Include="..\..\LICENSE" Link="licenses\LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\THIRD-PARTY-NOTICES.md" Link="licenses\THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
-    <!-- PDFium's license and those of the libraries pdfium.dll is built with, from the pdfium-binaries release of the same build. -->
+    <!-- PDFium's license and those of the libraries pdfium.dll is built with, from the Build PDFium release of the same build. -->
     <Content Include="..\..\licenses\PDFium\*" Link="licenses\PDFium\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(NuGetPackageRoot)microsoft.windowsappsdk.runtime\$(WindowsAppSdkVersion)\license.txt" Link="licenses\WindowsAppSDK-license.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(NuGetPackageRoot)microsoft.windowsappsdk.runtime\$(WindowsAppSdkVersion)\NOTICE.txt" Link="licenses\WindowsAppSDK-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" />

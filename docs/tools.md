@@ -8,6 +8,8 @@ Scripts for working on Recto, in `tools/`. They need what [building](building.md
 | `dotnet run --project tools/Recto.Tools -- bench` | Measures Recto and other PDF viewers, and File Explorer thumbnail handlers |
 | `dotnet run --project tools/Recto.Tools -- chart <results.json>` | Redraws a benchmark chart |
 | `dotnet run --project tools/Recto.Tools -- icon` | Rebuilds the app icon files |
+| `dotnet run --project tools/Recto.Tools -- pgo-train --dll <pdfium.dll>` | Exercises an instrumented `pdfium.dll` to record a PGO profile |
+| `tools\pdfium\build.ps1 -Arch x64\|arm64` | Builds Recto's custom PGO + ThinLTO + `-O3` `pdfium.dll` |
 
 ## Trying a build
 

@@ -9,8 +9,6 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
-  <ItemGroup>
-    <!-- The thumbnail benchmark puts its pdfium.dll next to Recto's thumbnail handler, for this process's architecture. The same version as src/Recto. -->
-    <PackageReference Include="bblanchon.PDFium.Win32" Version="160.0.8179" />
-  </ItemGroup>
+  <!-- The thumbnail benchmark puts the same custom pdfium.dll next to Recto's thumbnail handler for this process's architecture. -->
+  <Import Project="..\..\build\Pdfium.targets" />
 </Project>

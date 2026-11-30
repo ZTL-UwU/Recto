@@ -1,0 +1,45 @@
+<Project>
+  <Import Project="$(MSBuildThisFileDirectory)Pdfium.props" />
+
+  <PropertyGroup>
+    <_RectoRepoRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</_RectoRepoRoot>
+    <_RectoPdfiumSkip Condition="'$(RectoPdfiumSkipDownload)' == 'true'">true</_RectoPdfiumSkip>
+
+    <!-- Resolve target RID: explicit RuntimeIdentifier wins, then Platform, then host process architecture. -->
+    <_RectoPdfiumRid Condition="'$(RuntimeIdentifier)' == 'win-arm64'">win-arm64</_RectoPdfiumRid>
+    <_RectoPdfiumRid Condition="'$(_RectoPdfiumRid)' == '' and '$(RuntimeIdentifier)' == 'win-x64'">win-x64</_RectoPdfiumRid>
+    <_RectoPdfiumRid Condition="'$(_RectoPdfiumRid)' == '' and '$(Platform)' == 'ARM64'">win-arm64</_RectoPdfiumRid>
+    <_RectoPdfiumRid Condition="'$(_RectoPdfiumRid)' == '' and '$(Platform)' == 'x64'">win-x64</_RectoPdfiumRid>
+    <_RectoPdfiumRid Condition="'$(_RectoPdfiumRid)' == '' and '$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)' == 'Arm64'">win-arm64</_RectoPdfiumRid>
+    <_RectoPdfiumRid Condition="'$(_RectoPdfiumRid)' == ''">win-x64</_RectoPdfiumRid>
+
+    <_RectoPdfiumExpectedSha Condition="'$(_RectoPdfiumRid)' == 'win-arm64'">$(RectoPdfiumSha256WinArm64)</_RectoPdfiumExpectedSha>
+    <_RectoPdfiumExpectedSha Condition="'$(_RectoPdfiumRid)' == 'win-x64'">$(RectoPdfiumSha256WinX64)</_RectoPdfiumExpectedSha>
+
+    <!-- Allow testing a local pdfium.dll via -p:RectoPdfiumDll=... or the RECTO_PDFIUM_DLL environment variable. -->
+    <_RectoPdfiumOverride>$(RectoPdfiumDll)</_RectoPdfiumOverride>
+    <_RectoPdfiumOverride Condition="'$(_RectoPdfiumOverride)' == ''">$(RECTO_PDFIUM_DLL)</_RectoPdfiumOverride>
+
+    <_RectoPdfiumCacheDll>$(_RectoRepoRoot)out\pdfium\$(RectoPdfiumVersion)\$(_RectoPdfiumRid)\pdfium.dll</_RectoPdfiumCacheDll>
+    <_RectoPdfiumDllPath Condition="'$(_RectoPdfiumOverride)' != ''">$(_RectoPdfiumOverride)</_RectoPdfiumDllPath>
+    <_RectoPdfiumDllPath Condition="'$(_RectoPdfiumOverride)' == ''">$(_RectoPdfiumCacheDll)</_RectoPdfiumDllPath>
+    <_RectoPdfiumLink Condition="'$(RectoPdfiumLink)' != ''">$(RectoPdfiumLink)</_RectoPdfiumLink>
+    <_RectoPdfiumLink Condition="'$(RectoPdfiumLink)' == ''">pdfium.dll</_RectoPdfiumLink>
+  </PropertyGroup>
+
+  <Target Name="EnsureRectoPdfium"
+          BeforeTargets="AssignTargetPaths;GetCopyToOutputDirectoryItems;ResolveAssemblyReferences"
+          Condition="'$(_RectoPdfiumSkip)' != 'true'">
+    <Error Condition="'$(_RectoPdfiumOverride)' != '' and !Exists('$(_RectoPdfiumOverride)')"
+           Text="RectoPdfiumDll points to '$(_RectoPdfiumOverride)', which does not exist." />
+
+    <Exec Condition="'$(_RectoPdfiumOverride)' == ''"
+          Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(_RectoRepoRoot)tools\pdfium\fetch.ps1&quot; -BaseUrl &quot;$(RectoPdfiumBaseUrl)&quot; -Rid &quot;$(_RectoPdfiumRid)&quot; -Destination &quot;$(_RectoPdfiumCacheDll)&quot; -ExpectedSha256 &quot;$(_RectoPdfiumExpectedSha)&quot;" />
+
+    <!-- IfDifferent rather than PreserveNewest: switching back from a (newer) local override to the cached release DLL
+         must replace the copy in bin and publish. -->
+    <ItemGroup>
+      <Content Include="$(_RectoPdfiumDllPath)" Link="$(_RectoPdfiumLink)" CopyToOutputDirectory="IfDifferent" CopyToPublishDirectory="IfDifferent" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -4,9 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The Build PDFium workflow dispatches this on its bump PR branch, since PRs it opens with github.token don't trigger it.
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
   build:
