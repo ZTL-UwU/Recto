@@ -70,6 +70,33 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Realizes the pages around the view once it has stopped jumping.</summary>
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _prefetchTimer;
 
+    /// <summary>A page kept on screen at <see cref="Rect"/>, where it showed before the view jumped, until the pages it jumped to show.</summary>
+    private readonly record struct HeldPage(PageView View, Rect Rect);
+    /// <summary>The longest pages are held, in milliseconds: a page that takes longer to render shows blank meanwhile, as without holding.</summary>
+    private const int HoldLimit = 100;
+    /// <summary>Pages held on screen over the view a jump went to, whose own pages are hidden until they've all shown.</summary>
+    private List<HeldPage> _held = [];
+    /// <summary>The pages in view, taken out of <see cref="_views"/> while a jump is made, to be held if it moves them all out of view.</summary>
+    private List<HeldPage>? _leaving;
+    /// <summary>Jumps in progress: one can make another (a search hit turns to its page).</summary>
+    private int _jumpDepth;
+    /// <summary>The content in view, the zoom and the centring gap when the outermost jump in progress started.</summary>
+    private Rect _jumpFrom;
+    private double _jumpZoom;
+    private Point _jumpGap;
+    /// <summary>The view the held pages wait for, at <see cref="_holdZoom"/>, and the pages in it.</summary>
+    private Rect _holdView;
+    private double _holdZoom;
+    private int[] _holdPages = [];
+    /// <summary>The scroll the jump made hasn't landed yet: any other change of view moves the view from under the held pages.</summary>
+    private bool _holdLanding;
+    /// <summary>Shows the pages a jump went to after <see cref="HoldLimit"/>, ready or not.</summary>
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _holdTimer;
+    /// <summary>A link target is rendered ahead, see <see cref="RenderLinkTarget"/>.</summary>
+    private bool _linkAhead;
+    /// <summary>The link was followed: what the pages realized next don't take of it is dropped then.</summary>
+    private bool _discardLinkAhead;
+
     private TextPosition? _selectionAnchor;
     private TextPosition? _selectionFocus;
     private bool _pointerDown;
@@ -128,6 +155,9 @@ public sealed partial class DocumentView : UserControl
         _prefetchTimer = DispatcherQueue.CreateTimer();
         _prefetchTimer.Interval = TimeSpan.FromMilliseconds(100);
         _prefetchTimer.IsRepeating = false;
+        _holdTimer = DispatcherQueue.CreateTimer();
+        _holdTimer.Interval = TimeSpan.FromMilliseconds(HoldLimit);
+        _holdTimer.IsRepeating = false;
         _scroller.SizeChanged += (_, _) => OnViewportSizeChanged();
         ScrollBarHideFix.Attach(_scroller);
         // Ctrl can change while another window has the keys, so it's checked again when the pointer comes back.
@@ -158,6 +188,8 @@ public sealed partial class DocumentView : UserControl
         _host.PointerCaptureLost += (_, e) =>
         {
             if (e.Pointer.PointerId == _gesturePointer) FinishToolGesture();
+            // Lost before it was released (a release lets go first, then follows the link), so it won't be followed.
+            if (_pointerDown) DiscardLinkTarget();
             _pointerDown = false;
             _dragging = false;
             StopAutoScroll();
@@ -180,6 +212,7 @@ public sealed partial class DocumentView : UserControl
             _xamlRoot = XamlRoot;
             _xamlRoot.Changed += OnXamlRootChanged;
             _prefetchTimer.Tick += OnPrefetchTimerTick;
+            _holdTimer.Tick += OnHoldTimerTick;
             // Ctrl is watched across the whole window, as the keys may be going to anything in it.
             if (_xamlRoot.Content is UIElement content)
             {
@@ -207,6 +240,8 @@ public sealed partial class DocumentView : UserControl
         _xamlRoot = null;
         _prefetchTimer.Stop();
         _prefetchTimer.Tick -= OnPrefetchTimerTick;
+        ReleaseHeld();
+        _holdTimer.Tick -= OnHoldTimerTick;
         StopWheelZoom();
         _keyRoot?.RemoveHandler(PreviewKeyDownEvent, _ctrlKeyHandler);
         _keyRoot?.RemoveHandler(PreviewKeyUpEvent, _ctrlKeyHandler);
@@ -214,6 +249,8 @@ public sealed partial class DocumentView : UserControl
     }
 
     private void OnPrefetchTimerTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => UpdateRealization(true);
+
+    private void OnHoldTimerTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => ReleaseHeld();
 
     private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => RefreshRendering();
 
@@ -263,6 +300,8 @@ public sealed partial class DocumentView : UserControl
         _noteEdits.Clear();
         _undo.Clear();
         _redo.Clear();
+        ReleaseHeld();
+        _linkAhead = _discardLinkAhead = false;
         foreach (var view in _views.Values) view.Release();
         _views.Clear();
         _host.Children.Clear();
@@ -303,7 +342,7 @@ public sealed partial class DocumentView : UserControl
         UpdateLayout();
         if (_zoomMode == ZoomMode.Custom) SetZoom(restore?.Zoom ?? 1, keepMode: true);
         else ApplyZoomMode();
-        GoToPage(page);
+        ShowPage(page);
         UpdateRealization(true);
         // Rendered ahead for a page that isn't in view after all.
         document.DiscardRenderAhead();
@@ -317,7 +356,7 @@ public sealed partial class DocumentView : UserControl
         int page = _currentPage;
         _currentRow = RowIndexOf(page);
         Relayout();
-        GoToPage(page);
+        ShowPage(page);
         ViewSettingsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -339,6 +378,7 @@ public sealed partial class DocumentView : UserControl
     {
         if (_inverted == value) return;
         _inverted = value;
+        ReleaseHeld();
         foreach (var view in _views.Values) view.SetPaperColor(value ? Color.FromArgb(255, 30, 30, 30) : Colors.White);
         RestyleDrafts();
         RefreshRendering();
@@ -364,7 +404,7 @@ public sealed partial class DocumentView : UserControl
         Relayout();
         UpdateLayout();
         ApplyZoomMode();
-        GoToPage(page);
+        ShowPage(page);
         ViewSettingsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -523,7 +563,21 @@ public sealed partial class DocumentView : UserControl
             _host.VerticalAlignment == VerticalAlignment.Center ? Math.Max(0, (_scroller.ViewportHeight - h * zoom) / 2) : 0);
     }
 
+    /// <summary>Turns to page <paramref name="index"/>, holding the pages in view on screen until the ones it turns to show.</summary>
     public void GoToPage(int index, Point? location = null)
+    {
+        BeginJump();
+        try
+        {
+            ShowPage(index, location);
+        }
+        finally
+        {
+            EndJump();
+        }
+    }
+
+    private void ShowPage(int index, Point? location = null)
     {
         if (_document is null) return;
         index = Math.Clamp(index, 0, _document.PageCount - 1);
@@ -557,6 +611,178 @@ public sealed partial class DocumentView : UserControl
         }
         ScrollTo(h, Math.Max(0, v), null, true);
         SetCurrentPage(index);
+    }
+
+    // ---------------------------------------------------------------- holding pages across jumps
+
+    // A jump to pages that aren't drawn yet would show them blank until they are: on dark pages, a white flash. So
+    // the pages in view stay up where they were, over the view it jumped to, until its own pages show (or the
+    // user moves the view, or HoldLimit passes). That takes as long as showing them without holding would, so
+    // nothing shows any later; only the blank pages don't show at all. Pages that are drawn already (the ones
+    // around the view) show at once.
+
+    /// <summary>Starts a jump. The pages in view leave <see cref="_views"/>, so nothing the jump realizes or lays out releases them.</summary>
+    private void BeginJump()
+    {
+        if (_jumpDepth++ > 0 || _document is null) return;
+        _jumpFrom = VisibleContentRect();
+        _jumpZoom = Zoom;
+        _jumpGap = CenteringGap(_jumpZoom);
+        // Pages held already stay up; the ones under them were never seen.
+        if (_held.Count > 0) return;
+        List<HeldPage>? leaving = null;
+        foreach (var (index, view) in _views)
+        {
+            if (!Overlaps(_pageRects[index], _jumpFrom) || !HasBitmap(view)) continue;
+            (leaving ??= []).Add(new HeldPage(view, _pageRects[index]));
+        }
+        if (leaving is null) return;
+        foreach (var page in leaving) _views.Remove(page.View.PageIndex);
+        _leaving = leaving;
+    }
+
+    /// <summary>
+    /// Ends a jump. If it moved every page that was in view out of view, without zooming, they're held where they
+    /// showed until the pages now in view have; otherwise they go back to being pages like the others.
+    /// </summary>
+    private void EndJump()
+    {
+        if (--_jumpDepth > 0) return;
+        var leaving = _leaving;
+        _leaving = null;
+        // A link target rendered ahead is taken by the pages the jump realizes, now or once the view moves there.
+        if (_linkAhead) _discardLinkAhead = true;
+        if (_document is null || (_held.Count == 0 && leaving is null)) return;
+        var to = VisibleContentRect();
+        double zoom = Zoom;
+        // Held pages are in the content, so a zoom would scale them.
+        bool hold = Math.Abs(zoom - _jumpZoom) < 1e-4;
+        if (hold && leaving is not null)
+        {
+            foreach (var page in leaving)
+            {
+                if (Overlaps(_pageRects[page.View.PageIndex], to)) hold = false;
+            }
+        }
+        _holdView = to;
+        _holdZoom = zoom;
+        _holdPages = hold ? PagesOver(to) : [];
+        _holdLanding = false;
+        if (!hold || HoldPagesShown())
+        {
+            ReleaseHeld();
+            if (leaving is not null) Restore(leaving);
+            return;
+        }
+        // Moved with the view, so they stay where they were on screen.
+        var gap = CenteringGap(zoom);
+        double dx = to.X - _jumpFrom.X + (_jumpGap.X - gap.X) / zoom, dy = to.Y - _jumpFrom.Y + (_jumpGap.Y - gap.Y) / zoom;
+        var held = new List<HeldPage>(_held.Count + (leaving?.Count ?? 0));
+        foreach (var page in _held.Concat(leaving ?? []))
+        {
+            var rect = new Rect(page.Rect.X + dx, page.Rect.Y + dy, page.Rect.Width, page.Rect.Height);
+            page.View.Arrange(rect, BaseScale, _rotation);
+            held.Add(new HeldPage(page.View, rect));
+        }
+        _held = held;
+        _holdLanding = _pendingContentX is not null || _pendingContentY is not null || _pendingZoom is not null;
+        if (leaving is not null)
+        {
+            foreach (var page in leaving) LeaveView(page.View.PageIndex);
+            _holdTimer.Start();
+        }
+        foreach (var view in _views.Values) view.Opacity = 0;
+    }
+
+    /// <summary>The pages that show in <paramref name="area"/>; unlike <see cref="PagesIn"/>, not the ones that only touch its edge.</summary>
+    private int[] PagesOver(Rect area) => [.. PagesIn(area).Where(p => Overlaps(_pageRects[p], area))];
+
+    /// <summary>Whether <paramref name="a"/> and <paramref name="b"/> share some area.</summary>
+    private static bool Overlaps(Rect a, Rect b) =>
+        !a.IsEmpty && !b.IsEmpty && a.Left < b.Right && b.Left < a.Right && a.Top < b.Bottom && b.Top < a.Bottom;
+
+    /// <summary>
+    /// Moves the held pages by however far the jump's scroll landed from where it was asked to go, so they stay put on
+    /// screen: far into a long document, the scroller's offsets are only so precise.
+    /// </summary>
+    private void OnHoldLanded()
+    {
+        _holdLanding = false;
+        var now = VisibleContentRect();
+        double dx = now.X - _holdView.X, dy = now.Y - _holdView.Y;
+        _holdView = now;
+        if (dx == 0 && dy == 0) return;
+        _holdPages = PagesOver(now);
+        for (int i = 0; i < _held.Count; i++)
+        {
+            var r = _held[i].Rect;
+            var rect = new Rect(r.X + dx, r.Y + dy, r.Width, r.Height);
+            _held[i].View.Arrange(rect, BaseScale, _rotation);
+            _held[i] = _held[i] with { Rect = rect };
+        }
+    }
+
+    /// <summary>
+    /// Puts pages taken out for a jump back where they belong, as pages like the others, which the next realization
+    /// keeps if they're still around the view, as it would have without the jump taking them out.
+    /// </summary>
+    private void Restore(List<HeldPage> pages)
+    {
+        foreach (var page in pages)
+        {
+            int index = page.View.PageIndex;
+            var rect = index < _pageRects.Length ? _pageRects[index] : Rect.Empty;
+            if (rect.IsEmpty || _views.ContainsKey(index))
+            {
+                // Laid out no more (another row in a paged view), or drawn again meanwhile.
+                LeaveView(index);
+                Discard(page.View);
+                continue;
+            }
+            _views[index] = page.View;
+            if (rect != page.Rect) page.View.Arrange(rect, BaseScale, _rotation);
+        }
+        // Made hidden while they might have been held.
+        foreach (var view in _views.Values) view.Opacity = 1;
+    }
+
+    /// <summary>
+    /// Whether every page in the view the held pages wait for shows a bitmap, and the view is there: until the jump's
+    /// scroll lands, the scroller still shows where it was, where the held pages no longer are.
+    /// </summary>
+    private bool HoldPagesShown()
+    {
+        if (_holdLanding) return false;
+        foreach (int index in _holdPages)
+        {
+            if (!_views.TryGetValue(index, out var view) || !HasBitmap(view)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Takes the held pages down, if any, and shows the pages under them.</summary>
+    private void ReleaseHeld()
+    {
+        if (_held.Count == 0) return;
+        _holdTimer.Stop();
+        var held = _held;
+        _held = [];
+        _holdPages = [];
+        _holdLanding = false;
+        Restore(held);
+    }
+
+    /// <summary>What <see cref="RemoveView"/> does for a page leaving the view, for one that's no longer in <see cref="_views"/>.</summary>
+    private void LeaveView(int index)
+    {
+        if (_stroke?.Page == index || _move?.Annotation.PageIndex == index) AbandonGestures();
+        if (!_views.ContainsKey(index) && _textLoading.Remove(index, out var loading)) loading.Cts.Cancel();
+    }
+
+    private void Discard(PageView view)
+    {
+        view.Release();
+        _host.Children.Remove(view);
     }
 
     public async void GoToDestination(PdfDestination destination)
@@ -647,6 +873,7 @@ public sealed partial class DocumentView : UserControl
             _lastZoom = zoom;
         }
         UpdateHostAlignment();
+        ReleaseHeld();
         foreach (var view in _views.Values) view.Release();
         _views.Clear();
         _host.Children.Clear();
@@ -657,7 +884,7 @@ public sealed partial class DocumentView : UserControl
         UpdateLayout();
         if (_zoomMode == ZoomMode.Custom) SetZoom(_lastZoom, keepMode: true);
         else ApplyZoomMode();
-        GoToPage(page);
+        ShowPage(page);
         Focus(FocusState.Programmatic);
     }
 
@@ -707,6 +934,19 @@ public sealed partial class DocumentView : UserControl
     }
 
     private void EnsurePageVisible(int index, Rect displayBounds)
+    {
+        BeginJump();
+        try
+        {
+            RevealPageArea(index, displayBounds);
+        }
+        finally
+        {
+            EndJump();
+        }
+    }
+
+    private void RevealPageArea(int index, Rect displayBounds)
     {
         if (!_continuous || _presentation) GoToPage(index);
         var target = LayoutRect(index, displayBounds);
@@ -793,6 +1033,7 @@ public sealed partial class DocumentView : UserControl
 
     private void Relayout(bool realize = true)
     {
+        if (_jumpDepth == 0) ReleaseHeld();
         if (_document is null)
         {
             _rows = [];
@@ -873,10 +1114,12 @@ public sealed partial class DocumentView : UserControl
     {
         if (_document is null || _rows.Count == 0) return 1;
         double vh = _scroller.ViewportHeight > 0 ? _scroller.ViewportHeight : ActualHeight;
-        var row = _rows[Math.Clamp(RowIndexOf(_currentPage), 0, _rows.Count - 1)];
-        double height = row.Pages.Max(p => LayoutSize(p).Height) + TopMargin * 2;
+        double height = RowHeight(Math.Clamp(RowIndexOf(_currentPage), 0, _rows.Count - 1)) + TopMargin * 2;
         return Math.Clamp(Math.Min(FitWidthZoom(), vh / height), MinZoom, MaxZoom);
     }
+
+    /// <summary>The height of the tallest page in row <paramref name="row"/>, in layout DIPs.</summary>
+    private double RowHeight(int row) => _rows[row].Pages.Max(p => LayoutSize(p).Height);
 
     private void ApplyZoomMode()
     {
@@ -892,6 +1135,7 @@ public sealed partial class DocumentView : UserControl
 
     private void OnViewportSizeChanged()
     {
+        ReleaseHeld();
         StopMiddleScroll();
         StopAutoScroll();
         StopKeyScroll();
@@ -935,6 +1179,12 @@ public sealed partial class DocumentView : UserControl
         {
             _pendingContentX = _pendingContentY = null;
             _pendingZoom = null;
+        }
+        // Held pages wait where the jump went. Its scroll landing there is the one change of view they stay for.
+        if (_held.Count > 0 && _jumpDepth == 0)
+        {
+            if (!_holdLanding) ReleaseHeld();
+            else if (!e.IsIntermediate) OnHoldLanded();
         }
         if (Math.Abs(zoom - _lastZoom) > 0.0001)
         {
@@ -1019,6 +1269,8 @@ public sealed partial class DocumentView : UserControl
         // A view that jumped past the last one (dragging the scroll bar of a long document moves a
         // screenful or more a frame) will likely jump again before neighbouring pages could be used,
         // so it gets only the pages in view, and the neighbours once it has stayed put for a moment.
+        // Zoomed (even by a wheel zoom still heading there), held pages would be out of place.
+        if (_held.Count > 0 && _jumpDepth == 0 && Math.Abs(zoom - _holdZoom) > 1e-4) ReleaseHeld();
         bool jumped = !_lastVisible.IsEmpty && (visible.Top >= _lastVisible.Bottom || visible.Bottom <= _lastVisible.Top);
         _lastVisible = visible;
         if (jumped)
@@ -1047,6 +1299,8 @@ public sealed partial class DocumentView : UserControl
             {
                 view = new PageView(_document, index, framed: !_presentation);
                 if (_inverted) view.SetPaperColor(Color.FromArgb(255, 30, 30, 30));
+                // Under held pages, a page shows once it's drawn: before, it would show blank through them.
+                if (_held.Count > 0 || _leaving is not null) view.Opacity = 0;
                 view.Arrange(_pageRects[index], BaseScale, _rotation);
                 _views[index] = view;
                 _host.Children.Add(view);
@@ -1056,6 +1310,7 @@ public sealed partial class DocumentView : UserControl
                 view.Rendered += (_, _) => EnsureText(page);
                 view.Shown += (_, _) =>
                 {
+                    if (_held.Count > 0 && _jumpDepth == 0 && HoldPagesShown()) ReleaseHeld();
                     if (!_awaitingFirstPage || !IsInView(page)) return;
                     _awaitingFirstPage = false;
                     FirstPageShown?.Invoke(this, EventArgs.Empty);
@@ -1074,6 +1329,14 @@ public sealed partial class DocumentView : UserControl
         }
         // Mid zoom the scroller isn't where the pages were rendered for; they're snapped once it gets there.
         if (allowRescale && _wheelTarget is null) SnapPages();
+        if (_jumpDepth > 0) return;
+        if (_held.Count > 0 && HoldPagesShown()) ReleaseHeld();
+        if (_discardLinkAhead)
+        {
+            // The view is where the link went: its pages have taken what they could.
+            _discardLinkAhead = _linkAhead = false;
+            _document.DiscardRenderAhead();
+        }
     }
 
     private void SnapPages()
@@ -1093,13 +1356,10 @@ public sealed partial class DocumentView : UserControl
             var gap = CenteringGap(z);
             double ox = Math.Floor(gap.X * raster + 0.5) - Math.Round(_scroller.HorizontalOffset * raster);
             double oy = Math.Floor(gap.Y * raster + 0.5) - Math.Round(_scroller.VerticalOffset * raster);
-            foreach (var (index, view) in _views)
-            {
-                var r = _pageRects[index];
-                double px = (origin.X + r.X * z) * raster + ox;
-                double py = (origin.Y + r.Y * z) * raster + oy;
-                view.SnapToPixels(new Point(px, py), pixelScale);
-            }
+            void Snap(PageView view, Rect r) =>
+                view.SnapToPixels(new Point((origin.X + r.X * z) * raster + ox, (origin.Y + r.Y * z) * raster + oy), pixelScale);
+            foreach (var (index, view) in _views) Snap(view, _pageRects[index]);
+            foreach (var page in _held) Snap(page.View, page.Rect);
         }
         catch (ArgumentException)
         {
@@ -1541,6 +1801,7 @@ public sealed partial class DocumentView : UserControl
         bool extend = (e.KeyModifiers & VirtualKeyModifiers.Shift) != 0 && _selectionAnchor is not null;
         var hit = HitPage(point.Position);
         if (hit is { } h) _pressedLink = ClickableLinkAt(h.Page, h.Display);
+        if (_pressedLink is { } pressed) RenderLinkTarget(pressed.Destination);
         var target = hit is null ? null : DragTarget(point.Position);
         if (extend)
         {
@@ -1906,7 +2167,13 @@ public sealed partial class DocumentView : UserControl
             if (_pressedLink is { } link)
             {
                 // A click on a link leaves the selection as it was; one released off the link is cancelled.
-                if (HitPage(point.Position) is { } h && LinkAt(h.Page, h.Display) == link) GoToDestination(link.Destination);
+                if (HitPage(point.Position) is { } h && LinkAt(h.Page, h.Display) == link)
+                {
+                    GoToDestination(link.Destination);
+                    _dragging = false;
+                    e.Handled = true;
+                    return;
+                }
             }
             else if (HitPage(point.Position) is { } hit && AnnotationAt(hit.Page, hit.Display) is { } annotation && (e.KeyModifiers & VirtualKeyModifiers.Shift) == 0)
             {
@@ -1919,8 +2186,38 @@ public sealed partial class DocumentView : UserControl
                 ClearSelection();
             }
         }
+        // Not followed: the press was a drag, or released off the link.
+        DiscardLinkTarget();
         _dragging = false;
         e.Handled = true;
+    }
+
+    /// <summary>
+    /// Starts rendering the page a link goes to when it's pressed, in case it's followed when released: that's
+    /// about a tenth of a second the page would otherwise only start being drawn after. The page view made for it
+    /// takes the render if it's at the scale the view wants, see <see cref="PageView.BaseScaleFor"/>. Nothing
+    /// else is rendered ahead of time, as PDFium can't stop a render once started, so a page rendered for a link
+    /// that isn't followed would hold up the pages that are in view.
+    /// </summary>
+    private void RenderLinkTarget(PdfDestination destination)
+    {
+        if (_document is null || XamlRoot is null || !destination.IsInternal) return;
+        int index = destination.PageIndex;
+        // One being drawn or drawn already, around the view, is used as it is.
+        if (index < 0 || index >= _document.PageCount || _views.ContainsKey(index)) return;
+        // Fitting a page of another height zooms; a render at this zoom would only do until the right one was drawn.
+        if ((!_continuous || _presentation) && _zoomMode == ZoomMode.FitPage && Math.Abs(RowHeight(RowIndexOf(index)) - RowHeight(_currentRow)) > 0.5) return;
+        double scale = PageView.BaseScaleFor(LayoutSize(index), BaseScale, Zoom * XamlRoot.RasterizationScale, out _);
+        _document.RenderAhead(index, scale, _rotation, _inverted);
+        _linkAhead = true;
+        _discardLinkAhead = false;
+    }
+
+    private void DiscardLinkTarget()
+    {
+        if (!_linkAhead) return;
+        _linkAhead = _discardLinkAhead = false;
+        _document?.DiscardRenderAhead();
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -2309,7 +2606,15 @@ public sealed partial class DocumentView : UserControl
                 e.Handled = true;
                 break;
             case VirtualKey.Home or VirtualKey.End when !alt:
-                ScrollTo(null, e.Key == VirtualKey.Home ? 0 : BottomOffset(), null, true);
+                BeginJump();
+                try
+                {
+                    ScrollTo(null, e.Key == VirtualKey.Home ? 0 : BottomOffset(), null, true);
+                }
+                finally
+                {
+                    EndJump();
+                }
                 e.Handled = true;
                 break;
         }

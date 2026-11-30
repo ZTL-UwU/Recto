@@ -271,6 +271,21 @@ internal sealed partial class PageView : Canvas
     }
 
     /// <summary>
+    /// Device pixels per point the whole page is rendered at, for a page <paramref name="size"/> layout DIPs at
+    /// <paramref name="layoutScale"/> DIPs per point and <paramref name="pixelScale"/> device pixels per DIP: the
+    /// full resolution, unless the page is too big for one bitmap and is <paramref name="tiled"/>.
+    /// </summary>
+    public static double BaseScaleFor(Size size, double layoutScale, double pixelScale, out bool tiled)
+    {
+        double pxPerPoint = layoutScale * pixelScale;
+        double pw = size.Width * pixelScale, ph = size.Height * pixelScale;
+        double area = pw * ph, side = Math.Max(pw, ph);
+        // Very long, thin pages stay under the pixel budget but can exceed the GPU's texture size.
+        tiled = area > MaxFullPagePixels || side > MaxBitmapSide;
+        return tiled ? pxPerPoint * Math.Min(Math.Sqrt(LowResPixels / area), MaxBitmapSide / side) : pxPerPoint;
+    }
+
+    /// <summary>
     /// Ensures the bitmaps match the current zoom. <paramref name="pixelScale"/> is device pixels per
     /// layout DIP; <paramref name="visible"/> is the visible part of the page in page-local layout DIPs, and
     /// <paramref name="ahead"/> the part around the view to have tiles ready for, in case it scrolls into it.
@@ -283,11 +298,7 @@ internal sealed partial class PageView : Canvas
             UpdateFrame();
         }
         double pxPerPoint = LayoutScale * pixelScale;
-        double pw = Width * pixelScale, ph = Height * pixelScale;
-        double area = pw * ph, side = Math.Max(pw, ph);
-        // Very long, thin pages stay under the pixel budget but can exceed the GPU's texture size.
-        bool tiled = area > MaxFullPagePixels || side > MaxBitmapSide;
-        double baseScale = tiled ? pxPerPoint * Math.Min(Math.Sqrt(LowResPixels / area), MaxBitmapSide / side) : pxPerPoint;
+        double baseScale = BaseScaleFor(new Size(Width, Height), LayoutScale, pixelScale, out bool tiled);
 
         if (inverted != _renderedInverted || PageRotation != _renderedRotation)
         {
@@ -330,7 +341,7 @@ internal sealed partial class PageView : Canvas
             return;
         }
 
-        int maxW = (int)Math.Ceiling(pw), maxH = (int)Math.Ceiling(ph);
+        int maxW = (int)Math.Ceiling(Width * pixelScale), maxH = (int)Math.Ceiling(Height * pixelScale);
         (int C0, int R0, int C1, int R1) TilesIn(Rect area) => (
             Math.Max(0, (int)(area.Left * pixelScale) / TileSize),
             Math.Max(0, (int)(area.Top * pixelScale) / TileSize),
