@@ -17,6 +17,7 @@ const string Usage = """
               --thumbnail-size 256   --close-running   --save-frames   --settle 5   --timeout 60   --out <dir>
       chart   Redraws a bench chart: chart <results.json> [--apps Recto,Edge] [--out <png>]
       icon    Rebuilds src/Recto/Assets/AppIcon.* and the package logos from tools/Recto.Tools/AppIcon.
+      pgo-train  Exercises an instrumented pdfium.dll (--dll <path>) to produce a PGO profile.
 
     See docs/tools.md.
     """;
@@ -30,6 +31,7 @@ try
         "bench" => BenchCommand.RunAsync,
         "chart" => ChartCommand.RunAsync,
         "icon" => IconCommand.RunAsync,
+        "pgo-train" => PgoTrainCommand.RunAsync,
         "thumbnail-host" => ThumbnailHost.ServeAsync,
         _ => null,
     };

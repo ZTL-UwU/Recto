@@ -15,6 +15,7 @@ internal sealed class Options
         ["bench"] = ["apps", "runs", "warmup", "settle", "timeout", "cooldown", "fraction", "recto", "folio", "thumbnail-size", "out", "save-frames", "close-running", "viewer", "thumbnail"],
         ["chart"] = ["apps", "out"],
         ["icon"] = [],
+        ["pgo-train"] = ["dll"],
         ["thumbnail-host"] = ["extract-image"],
     };
 

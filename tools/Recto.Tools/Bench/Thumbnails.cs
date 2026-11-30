@@ -88,8 +88,8 @@ internal sealed record Handler(string Name, string Dll, Guid Clsid, string? Vers
         Console.WriteLine($"Publishing Recto's thumbnail handler to {output}...");
         if (!DotNet.Publish(Repo.Path("src", "Recto.Thumbnails", "Recto.Thumbnails.csproj"), output, ["-r", rid]))
             throw new ToolException("Publishing the thumbnail handler failed; see above.");
-        // This tool references the same PDFium package as Recto, for every architecture.
-        File.Copy(Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", "pdfium.dll"), Path.Combine(output, "pdfium.dll"), overwrite: true);
+        // This tool builds against the same custom PDFium release as Recto for this process's architecture.
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "pdfium.dll"), Path.Combine(output, "pdfium.dll"), overwrite: true);
         return Path.Combine(output, RectoDll);
     }
 }

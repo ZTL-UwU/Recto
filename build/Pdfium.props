@@ -1,0 +1,14 @@
+<Project>
+  <!-- Pinned custom PDFium build produced by .github/workflows/pdfium.yml (Official + ThinLTO + -O3 + PGO; SSE4.2 on x64).
+       The workflow checks daily for new Chromium Stable PDFium branches, publishes pdfium-<version>, and opens a PR updating
+       this file and licenses/PDFium/. You can also trigger it manually for a specific chromium/<branch>. -->
+  <PropertyGroup>
+    <RectoPdfiumBranch>chromium/8179</RectoPdfiumBranch>
+    <RectoPdfiumVersion>160.0.8179</RectoPdfiumVersion>
+    <RectoPdfiumReleaseTag>pdfium-$(RectoPdfiumVersion)</RectoPdfiumReleaseTag>
+    <RectoPdfiumBaseUrl>https://github.com/ZTL-UwU/Recto/releases/download/$(RectoPdfiumReleaseTag)</RectoPdfiumBaseUrl>
+    <!-- Expected SHA-256 of the extracted pdfium.dll for each architecture. Populate after running the Build PDFium workflow. -->
+    <RectoPdfiumSha256WinX64></RectoPdfiumSha256WinX64>
+    <RectoPdfiumSha256WinArm64></RectoPdfiumSha256WinArm64>
+  </PropertyGroup>
+</Project>
