@@ -967,9 +967,11 @@
         </Grid>
 
         <!--  Settings, in place of the start page or document  -->
+        <!--  Built the first time it opens, which keeps it out of the way of a window's first frame  -->
         <local:SettingsPage
             x:Name="SettingsView"
             Grid.Row="1"
+            x:Load="False"
             Visibility="Collapsed" />
 
         <StackPanel

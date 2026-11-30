@@ -37,9 +37,9 @@ internal sealed partial class PageView : Canvas
 {
     /// <summary>In device pixels.</summary>
     public const int TileSize = 512;
-    private const double MaxFullPagePixels = 6_000_000;
+    internal const double MaxFullPagePixels = 6_000_000;
     private const double LowResPixels = 1_500_000;
-    private const double MaxBitmapSide = 8192;
+    internal const double MaxBitmapSide = 8192;
     /// <summary>Most tiles rendered by one PDFium pass: 64 tiles of 512 px is 16 MP, about two 4K screens.</summary>
     private const int MaxTilesPerBatch = 64;
 
@@ -108,6 +108,8 @@ internal sealed partial class PageView : Canvas
     }
     /// <summary>Raised when PDFium has drawn the page, so work for it that can wait (its text) can start.</summary>
     public event EventHandler? Rendered;
+    /// <summary>Raised when a bitmap of the page shows, even a blurry one.</summary>
+    public event EventHandler? Shown;
 
     // Windows 11 card look: rounded corners and an outside hairline in CardStrokeColorDefault, no
     // shadow. Sizes are in screen DIPs and are rescaled to cancel out zoom.
@@ -511,10 +513,15 @@ internal sealed partial class PageView : Canvas
         // Under tiles, a page that already shows a bitmap only needs this one where tiles are missing, so it waits
         // for the tiles in view: queued first, it would hold them up on every zoom.
         bool standIn = _tiled && _base.Source is not null && _baseVersion == version;
-        try
+        // A page rendered at startup, before the view was there, at the scale it was expected to want. At the same size
+        // in pixels, it's the one (a scale off by less than that draws the same); otherwise it stands in until this one
+        // is ready, as it wouldn't map 1:1 onto the screen.
+        var ahead = _leftOut is null ? _document.TakeRenderAhead(PageIndex, PageRotation, inverted) : null;
+        bool useAhead = ahead is not null && ahead.Region.Width == region.Width && ahead.Region.Height == region.Height;
+        if (ahead is not null && !useAhead) ShowRenderAhead(ahead, version, cts.Token);        try
         {
-            using var buffer = await _document.RenderAsync(PageIndex, scale, PageRotation, region, inverted,
-                isVisible && !standIn ? WorkPriority.Visible : WorkPriority.Normal, cts.Token, without: _leftOut);
+            using var buffer = await (useAhead ? AwaitRenderAhead(ahead!, cts.Token) : _document.RenderAsync(PageIndex, scale, PageRotation, region, inverted,
+                isVisible && !standIn ? WorkPriority.Visible : WorkPriority.Normal, cts.Token, without: _leftOut));
             if (cts.IsCancellationRequested || version != _version) return;
             if (buffer is null)
             {
@@ -558,6 +565,38 @@ internal sealed partial class PageView : Canvas
         }
     }
 
+    /// <summary>Shows a page rendered ahead at another scale, stretched, until the bitmap at the right one is up.</summary>
+    private async void ShowRenderAhead(PdfDocument.RenderedAhead ahead, int version, CancellationToken token)
+    {
+        try
+        {
+            using var buffer = await AwaitRenderAhead(ahead, token);
+            if (buffer is null || version != _version || _base.Source is not null) return;
+            var source = await ToSourceAsync(buffer);
+            if (version != _version || _base.Source is not null || PageRotation != ahead.Rotation || _renderedInverted != ahead.Invert)
+            {
+                source.Dispose();
+                return;
+            }
+            ShowBase(source, buffer.Width * LayoutScale / ahead.Scale, buffer.Height * LayoutScale / ahead.Scale, version, ahead.Scale);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or InvalidDataException or COMException)
+        {
+            // The bitmap at the right scale is on its way anyway.
+        }
+    }
+
+    /// <summary>
+    /// The render <paramref name="ahead"/> took, stopped if <paramref name="token"/> is cancelled first (the page has
+    /// moved on, or been released). Frees its cancellation source once it's done.
+    /// </summary>
+    private static async Task<PixelBuffer?> AwaitRenderAhead(PdfDocument.RenderedAhead ahead, CancellationToken token)
+    {
+        using (ahead.Cts)
+        using (token.Register(ahead.Cts.Cancel))
+            return await ahead.Render;
+    }
+
     private void ShowBase(SoftwareBitmapSource source, double width, double height, int version, double scale)
     {
         _base.Width = width;
@@ -570,6 +609,7 @@ internal sealed partial class PageView : Canvas
         // Tiles on an untiled page were only left up until this arrived.
         if (!_tiled) ClearTiles();
         OnRedrawn();
+        Shown?.Invoke(this, EventArgs.Empty);
     }
 
     private async void RenderTiles(TileBatch batch, double pxPerPoint, double pixelScale, bool inverted, int maxW, int maxH, WorkPriority priority)
@@ -777,22 +817,31 @@ internal sealed partial class PageView : Canvas
     internal static Task<SoftwareBitmapSource> ToSourceAsync(PixelBuffer buffer) => ToSourceAsync(buffer, 0, 0, buffer.Width, buffer.Height);
 
     /// <summary>
+    /// A bitmap of <paramref name="buffer"/> at half its width and height, each pixel the average of four: for a render
+    /// at twice the size it's shown at, which is sharper than one at that size, without keeping four times the pixels.
+    /// </summary>
+    internal static Task<SoftwareBitmapSource> ToHalfSourceAsync(PixelBuffer buffer) =>
+        ToSourceAsync(buffer, 0, 0, buffer.Width, buffer.Height, halve: true);
+
+    /// <summary>
     /// Copies the <paramref name="width"/> x <paramref name="height"/> pixels at (<paramref name="x"/>, <paramref name="y"/>)
     /// into a bitmap for an <see cref="Image"/>. Disposing it releases the pixels, in system memory and on the
     /// GPU, right away rather than whenever the garbage collector gets to its wrapper, which with a small
     /// managed heap can take a long time.
     /// <paramref name="buffer"/> has to stay alive until this completes. Call it on the UI thread.
     /// </summary>
-    internal static async Task<SoftwareBitmapSource> ToSourceAsync(PixelBuffer buffer, int x, int y, int width, int height)
+    internal static async Task<SoftwareBitmapSource> ToSourceAsync(PixelBuffer buffer, int x, int y, int width, int height, bool halve = false)
     {
         // Filling a new bitmap touches fresh memory, which took up to several milliseconds a page on
         // the UI thread; a background thread does that, and only the upload starts here.
         var bitmap = await Task.Run(() =>
         {
-            var bitmap = new SoftwareBitmap(BitmapPixelFormat.Bgra8, width, height, BitmapAlphaMode.Premultiplied);
+            var bitmap = halve
+                ? new SoftwareBitmap(BitmapPixelFormat.Bgra8, Math.Max(1, width / 2), Math.Max(1, height / 2), BitmapAlphaMode.Premultiplied)
+                : new SoftwareBitmap(BitmapPixelFormat.Bgra8, width, height, BitmapAlphaMode.Premultiplied);
             try
             {
-                CopyPixels(buffer, x, y, bitmap);
+                CopyPixels(buffer, x, y, bitmap, halve);
                 return bitmap;
             }
             catch
@@ -818,10 +867,11 @@ internal sealed partial class PageView : Canvas
         }
     }
 
-    private static unsafe void CopyPixels(PixelBuffer buffer, int x, int y, SoftwareBitmap bitmap)
+    private static unsafe void CopyPixels(PixelBuffer buffer, int x, int y, SoftwareBitmap bitmap, bool halve)
     {
         // The copy below reads raw memory, so a rectangle outside the buffer would read past its allocation.
-        if (x < 0 || y < 0 || (long)x + bitmap.PixelWidth > buffer.Width || (long)y + bitmap.PixelHeight > buffer.Height)
+        int factor = halve ? 2 : 1;
+        if (x < 0 || y < 0 || (long)x + (long)bitmap.PixelWidth * factor > buffer.Width || (long)y + (long)bitmap.PixelHeight * factor > buffer.Height)
             throw new ArgumentOutOfRangeException(nameof(x), "The rectangle isn't inside the buffer.");
         using var locked = bitmap.LockBuffer(BitmapBufferAccessMode.Write);
         var plane = locked.GetPlaneDescription(0);
@@ -838,8 +888,24 @@ internal sealed partial class PageView : Canvas
             int rowBytes = bitmap.PixelWidth * 4;
             if ((long)plane.StartIndex + (long)plane.Stride * (bitmap.PixelHeight - 1) + rowBytes > capacity) throw new InvalidOperationException("The bitmap buffer is too small.");
             byte* from = buffer.Pointer + (long)y * buffer.Stride + x * 4;
-            for (int row = 0; row < bitmap.PixelHeight; row++)
-                Buffer.MemoryCopy(from + (long)row * buffer.Stride, target + plane.StartIndex + (long)row * plane.Stride, rowBytes, rowBytes);
+            if (halve)
+            {
+                for (int row = 0; row < bitmap.PixelHeight; row++)
+                {
+                    byte* top = from + 2L * row * buffer.Stride, bottom = top + buffer.Stride, to = target + plane.StartIndex + (long)row * plane.Stride;
+                    for (int i = 0; i < rowBytes; i++)
+                    {
+                        // Byte i of pixel i / 4: the same byte of the 2 x 2 pixels it stands for.
+                        int s = (i >> 2 << 3) + (i & 3);
+                        to[i] = (byte)((top[s] + top[s + 4] + bottom[s] + bottom[s + 4] + 2) >> 2);
+                    }
+                }
+            }
+            else
+            {
+                for (int row = 0; row < bitmap.PixelHeight; row++)
+                    Buffer.MemoryCopy(from + (long)row * buffer.Stride, target + plane.StartIndex + (long)row * plane.Stride, rowBytes, rowBytes);
+            }
         }
         finally
         {

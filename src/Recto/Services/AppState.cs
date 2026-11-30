@@ -69,6 +69,8 @@ public sealed class Preferences
     public int WindowWidth { get; set; } = 1200;
     public int WindowHeight { get; set; } = 820;
     public bool WindowMaximized { get; set; }
+    /// <summary>The size of a window's document view the last time it showed a document (see <see cref="ViewSize"/>).</summary>
+    public ViewSize? LastView { get; set; }
     public PrintPreferences Print { get; set; } = new();
     public AnnotatePreferences Annotate { get; set; } = new();
 }
@@ -82,6 +84,19 @@ public sealed class AnnotatePreferences
     public double HighlighterWidth { get; set; } = 14;
     public int TextColor { get; set; }
     public double TextSize { get; set; } = 12;
+}
+
+/// <summary>
+/// The size of a window's document view, in DIPs, the width of the sidebar next to it (0 if it was closed) and the
+/// display scale. A window opening at startup takes up the same room, so <see cref="Recto.Controls.StartupRender"/>
+/// can tell from it the scale the first page will be drawn at before the window is there.
+/// </summary>
+public sealed class ViewSize
+{
+    public double Width { get; set; }
+    public double Height { get; set; }
+    public double SidebarWidth { get; set; }
+    public double RasterizationScale { get; set; }
 }
 
 /// <summary>Choices from the last print job, offered again for the same printer.</summary>

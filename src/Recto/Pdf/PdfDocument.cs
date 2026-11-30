@@ -237,6 +237,81 @@ public sealed unsafe partial class PdfDocument : IDisposable
         return t;
     }
 
+    /// <summary>
+    /// A page rendered before anything asked for it, see <see cref="RenderAhead"/>. <see cref="Region"/> is the whole
+    /// page at <see cref="Scale"/>. Whoever takes it disposes <see cref="Cts"/> once <see cref="Render"/> is done.
+    /// </summary>
+    public sealed record RenderedAhead(int Index, double Scale, int Rotation, bool Invert, Windows.Graphics.RectInt32 Region,
+        Task<PixelBuffer?> Render, CancellationTokenSource Cts);
+
+    private readonly object _aheadGate = new();
+    private RenderedAhead? _ahead;
+
+    /// <summary>
+    /// Renders page <paramref name="index"/>, the whole of it, for the view to take with <see cref="TakeRenderAhead"/>
+    /// once it's there. For the first page shown at startup, which can be rendered while the window is still being made.
+    /// </summary>
+    public void RenderAhead(int index, double scale, int rotation, bool invert)
+    {
+        var size = PageSizes[index];
+        bool turned = rotation is 90 or 270;
+        // The region the view renders the whole page as.
+        var region = new Windows.Graphics.RectInt32(0, 0, Math.Max(1, (int)Math.Round((turned ? size.Height : size.Width) * scale)),
+            Math.Max(1, (int)Math.Round((turned ? size.Width : size.Height) * scale)));
+        var cts = new CancellationTokenSource();
+        var ahead = new RenderedAhead(index, scale, rotation, invert, region, RenderAsync(index, scale, rotation, region, invert, WorkPriority.Visible, cts.Token), cts);
+        lock (_aheadGate)
+        {
+            Release(_ahead);
+            _ahead = ahead;
+        }
+    }
+
+    /// <summary>The page <see cref="RenderAhead"/> rendered, if it's page <paramref name="index"/> as asked for, for the caller to own.</summary>
+    public RenderedAhead? TakeRenderAhead(int index, int rotation, bool invert)
+    {
+        lock (_aheadGate)
+        {
+            if (_ahead is not { } ahead || ahead.Index != index || ahead.Rotation != rotation || ahead.Invert != invert) return null;
+            _ahead = null;
+            return ahead;
+        }
+    }
+
+    /// <summary>Stops and frees what <see cref="RenderAhead"/> rendered, unless it's been taken.</summary>
+    public void DiscardRenderAhead()
+    {
+        lock (_aheadGate)
+        {
+            Release(_ahead);
+            _ahead = null;
+        }
+    }
+
+    private static void Release(RenderedAhead? ahead)
+    {
+        if (ahead is null) return;
+        ahead.Cts.Cancel();
+        ahead.Render.ContinueWith(t =>
+        {
+            if (t.IsCompletedSuccessfully) t.Result?.Dispose();
+            ahead.Cts.Dispose();
+        }, TaskScheduler.Default);
+    }
+
+    /// <summary>Loads page <paramref name="index"/> ahead of rendering it, which parses its content.</summary>
+    public void PreloadPage(int index) => PdfWorker.Run(() =>
+    {
+        try
+        {
+            if (!_disposed) GetPage(index);
+        }
+        catch (InvalidDataException)
+        {
+            // Rendering it will say so.
+        }
+    }, WorkPriority.Normal);
+
     public Task<PageTransform> GetTransformAsync(int index) => PdfWorker.Run(() => GetTransform(index), WorkPriority.Visible);
 
     // ---------------------------------------------------------------- rendering
@@ -634,7 +709,10 @@ public sealed unsafe partial class PdfDocument : IDisposable
                         X3 = (float)bl.X, Y3 = (float)bl.Y, X4 = (float)br.X, Y4 = (float)br.Y,
                     };
                     Native.FPDFAnnot_AppendAttachmentPoints(annot, &quad);
-                    corners.AddRange([tl, tr, bl, br]);
+                    corners.Add(tl);
+                    corners.Add(tr);
+                    corners.Add(bl);
+                    corners.Add(br);
                 }
                 var bounds = BoundsOf(corners);
                 Native.FPDFAnnot_SetRect(annot, &bounds);
@@ -1248,6 +1326,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        DiscardRenderAhead();
         PdfWorker.Run(() =>
         {
             if (_disposed) return;
