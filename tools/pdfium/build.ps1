@@ -4,18 +4,26 @@
 
 .DESCRIPTION
   Syncs upstream PDFium at -Branch (default from build/Pdfium.props), applies Windows shared-library
-  and optimization patches, runs 2-phase PGO on x64 using Recto.Tools' pgo-train workload (or uses
-  an existing -PgoDataPath for ARM64 cross-compilation), verifies the output PE machine header, and
-  packages pdfium-win-<arch>.zip + licenses.
+  and optimization patches, runs 2-phase PGO, verifies the output PE machine header, and packages
+  pdfium-win-<arch>.zip + licenses.
+
+  On x64 it records the profile itself, with tools/pdfium/train.ps1 (Recto.Tools' pgo-train workload
+  plus PDFium's test files). A profile has to be recorded on the architecture it's for, so for ARM64:
+  build with -InstrumentOnly, which stages the instrumented DLL, llvm-profdata and the corpus in
+  <OutDir>\pgo-train-win-arm64; run train.ps1 with them on ARM64; then build with -PgoDataPath.
+  -PgoDataPath also skips training on x64.
 #>
 [CmdletBinding()]
 param(
     [string]$Branch = "",
+    # A commit of -Branch to build instead of its head, so builds on different machines match.
+    [string]$Revision = "",
     [string]$Version = "",
     [Parameter(Mandatory)] [ValidateSet("x64", "arm64")] [string]$Arch,
     [string]$WorkDir = "",
     [string]$OutDir = "",
     [string]$PgoDataPath = "",
+    [switch]$InstrumentOnly,
     [switch]$SkipSync
 )
 
@@ -108,7 +116,8 @@ if (-not $SkipSync) {
             }
         }
 
-        & "$depot\gclient.bat" sync -r "origin/$Branch" --no-history --shallow --nohooks
+        $syncRevision = if ($Revision) { $Revision } else { "origin/$Branch" }
+        & "$depot\gclient.bat" sync -r $syncRevision --no-history --shallow --nohooks
         if ($LASTEXITCODE -ne 0) { throw "gclient sync failed" }
         & "$depot\gclient.bat" runhooks
         if ($LASTEXITCODE -ne 0) { throw "gclient runhooks failed" }
@@ -137,6 +146,14 @@ Replace-Once (Join-Path $pdfium "BUILD.gn") `
     'component("pdfium") {' `
     'shared_library("pdfium") {' `
     'shared_library("pdfium") {'
+
+# 1b. Optimize pdfium.dll at link time. With ThinLTO, loop and SLP vectorization, unrolling and most of codegen run
+#     in the link step, and Chromium's default thinlto_optimize_default config links at /opt:lldlto=0: no IR passes,
+#     -O0 codegen. Only targets that swap in thinlto_optimize_max (chrome.dll) are optimized there.
+Replace-Once (Join-Path $pdfium "BUILD.gn") `
+    'shared_library("pdfium") {' `
+    "shared_library(`"pdfium`") {`n  configs -= [ `"//build/config/compiler:thinlto_optimize_default`" ]`n  configs += [ `"//build/config/compiler:thinlto_optimize_max`" ]" `
+    'thinlto_optimize_max'
 
 Replace-Once (Join-Path $pdfium "BUILD.gn") `
     "      `"gdi32.lib`",`n      `"user32.lib`",`n    ]" `
@@ -170,6 +187,12 @@ Replace-Once (Join-Path $pdfium "build\config\compiler\BUILD.gn") `
     "    cflags = [`n               `"/O2`",`n               `"/clang:-O2`",`n             ] + common_optimize_on_cflags" `
     "    cflags = [`n               `"/O2`",`n               `"/clang:-O3`",`n             ] + common_optimize_on_cflags`n    if (current_cpu == `"x64`") {`n      cflags += [ `"/clang:-march=x86-64-v2`" ]`n    }" `
     '/clang:-march=x86-64-v2'
+
+# 4b. Run the link-time optimization (1b) at -O3 too; thinlto_optimize_max uses /opt:lldlto=2.
+Replace-Once (Join-Path $pdfium "build\config\compiler\BUILD.gn") `
+    "        lto_opt_level = 2`n" `
+    "        lto_opt_level = 3`n" `
+    'lto_opt_level = 3'
 
 # 5. Adapt Chromium's hardcoded Windows SDK version & NTDDI macro to the installed SDK.
 #    Whether to adapt (and so build without clang modules) is decided from the committed files, not from whether this
@@ -259,10 +282,34 @@ function Invoke-PdfiumCompile([string]$OutName, [int]$PgoPhase, [string]$ProfPat
     return (Join-Path $dir "pdfium.dll")
 }
 
-# ------------------------------------------------------------------ PGO Phase 1 (x64) -> Train -> Merge -> Phase 2
-if (-not $PgoDataPath) {
-    if ($Arch -ne "x64") {
-        throw "ARM64 cross-compilation requires -PgoDataPath from the x64 profiling run."
+# Copies PDFium's test PDFs (testing/resources, kept in its folders) to $Destination and expands its .in templates there.
+function New-PgoCorpus([string]$Destination) {
+    if (Test-Path $Destination) { Remove-Item -Recurse -Force $Destination }
+    $resources = Join-Path $pdfium "testing\resources"
+    $fixup = Join-Path $pdfium "testing\tools\fixup_pdf_template.py"
+    $files = @(Get-ChildItem $resources -Recurse -File | Where-Object { $_.Extension -in ".pdf", ".in" })
+    foreach ($folder in ($files | Group-Object DirectoryName)) {
+        $target = Join-Path $Destination ([IO.Path]::GetRelativePath($resources, $folder.Name))
+        New-Item -ItemType Directory -Force -Path $target | Out-Null
+        $folder.Group | Where-Object Extension -eq ".pdf" | Copy-Item -Destination $target
+        $templates = @($folder.Group | Where-Object Extension -eq ".in" | ForEach-Object FullName)
+        # In batches: python3.bat goes through cmd.exe, whose command line stops at 8,191 characters.
+        for ($i = 0; $i -lt $templates.Count; $i += 25) {
+            $batch = $templates[$i..([Math]::Min($i + 24, $templates.Count - 1))]
+            & "$depot\python3.bat" $fixup --output-dir $target @batch | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "fixup_pdf_template.py failed in $($folder.Name)" }
+        }
+    }
+    $count = @(Get-ChildItem $Destination -Recurse -File -Filter *.pdf).Count
+    Write-Host "PGO corpus: $count PDFs from PDFium's testing/resources in $Destination"
+}
+
+# ------------------------------------------------------------------ PGO Phase 1 -> Train -> Merge -> Phase 2
+# The profile is recorded on the architecture it's for. x64 is trained here; ARM64 is cross-compiled instrumented here
+# (-InstrumentOnly), trained on a Windows on Arm machine with tools/pdfium/train.ps1, and then built with -PgoDataPath.
+if (-not $PgoDataPath -or $InstrumentOnly) {
+    if ($Arch -ne "x64" -and -not $InstrumentOnly) {
+        throw "An ARM64 profile has to be recorded on ARM64: build with -InstrumentOnly, run tools/pdfium/train.ps1 on ARM64, then build with -PgoDataPath."
     }
 
     # Ensure matching llvm-profdata.exe is available without clobbering the main clang install.
@@ -283,36 +330,29 @@ if (-not $PgoDataPath) {
         }
     }
 
-    Write-Host "=== PGO Phase 1: Building instrumented x64 pdfium.dll ==="
-    $phase1Dll = Invoke-PdfiumCompile -OutName "pgo1_x64" -PgoPhase 1
+    Write-Host "=== PGO Phase 1: Building instrumented $rid pdfium.dll ==="
+    $phase1Dll = Invoke-PdfiumCompile -OutName "pgo1_$Arch" -PgoPhase 1
+
+    # PDFium's own test files cover what Recto's workload doesn't (embedded and CID fonts, xref streams, JBIG2, JPX,
+    # shadings, transparency, forms...). The hand-written ones are templates that fixup_pdf_template.py expands.
+    $corpusDir = Join-Path $WorkDir "pgo_corpus"
+    New-PgoCorpus -Destination $corpusDir
+
+    if ($InstrumentOnly) {
+        # What tools/pdfium/train.ps1 needs on the other machine.
+        $kit = Join-Path $OutDir "pgo-train-$rid"
+        if (Test-Path $kit) { Remove-Item -Recurse -Force $kit }
+        New-Item -ItemType Directory -Force -Path $kit | Out-Null
+        Copy-Item $phase1Dll (Join-Path $kit "pdfium.dll")
+        Copy-Item $llvmProf $kit
+        Copy-Item $corpusDir (Join-Path $kit "corpus") -Recurse
+        Write-Host "Staged the instrumented $rid pdfium.dll, llvm-profdata.exe and the corpus in $kit"
+        return
+    }
 
     Write-Host "=== PGO Training: Running Recto.Tools pgo-train workload ==="
-    $profDir = Join-Path $WorkDir "pgo_profiles"
-    if (Test-Path $profDir) { Remove-Item -Recurse -Force $profDir }
-    New-Item -ItemType Directory -Force -Path $profDir | Out-Null
-
-    $env:LLVM_PROFILE_FILE = Join-Path $profDir "pdfium-%p.profraw"
-    try {
-        Push-Location $repoRoot
-        try {
-            & dotnet run --project tools/Recto.Tools/Recto.Tools.csproj -c Release -p:RectoPdfiumSkipDownload=true -- pgo-train --dll $phase1Dll
-            if ($LASTEXITCODE -ne 0) { throw "pgo-train failed" }
-        }
-        finally {
-            Pop-Location
-        }
-    }
-    finally {
-        Remove-Item Env:LLVM_PROFILE_FILE -ErrorAction SilentlyContinue
-    }
-
-    $raws = @(Get-ChildItem $profDir -Filter "*.profraw")
-    if ($raws.Count -eq 0) { throw "No .profraw profile files were produced during pgo-train." }
-
-    $PgoDataPath = Join-Path $OutDir "pdfium.profdata"
-    & $llvmProf merge -output="$PgoDataPath" ($raws | ForEach-Object { $_.FullName })
-    if ($LASTEXITCODE -ne 0) { throw "llvm-profdata merge failed" }
-    Write-Host ("Merged PGO profile: {0} ({1:F1} KB)" -f $PgoDataPath, ((Get-Item $PgoDataPath).Length / 1KB))
+    $PgoDataPath = Join-Path $OutDir "pdfium-$Arch.profdata"
+    & (Join-Path $PSScriptRoot "train.ps1") -Dll $phase1Dll -Corpus $corpusDir -LlvmProfdata $llvmProf -Output $PgoDataPath
 }
 else {
     $PgoDataPath = (Resolve-Path $PgoDataPath).Path

@@ -15,7 +15,9 @@ internal sealed class Options
         ["bench"] = ["apps", "runs", "warmup", "settle", "timeout", "cooldown", "fraction", "recto", "folio", "thumbnail-size", "out", "save-frames", "close-running", "viewer", "thumbnail"],
         ["chart"] = ["apps", "out"],
         ["icon"] = [],
-        ["pgo-train"] = ["dll"],
+        ["pgo-train"] = ["corpus"],
+        ["pdfium-bench"] = ["dlls", "docs", "rounds", "iterations"],
+        ["pdfium-bench-run"] = ["docs", "iterations"],
         ["thumbnail-host"] = ["extract-image"],
     };
 
