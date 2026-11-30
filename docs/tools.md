@@ -84,6 +84,8 @@ dotnet run --project tools/Recto.Tools -- chart out\bench\<date-time>\results.js
 
 A profile only fits the architecture it was recorded on, so the **Build PDFium** workflow cross-compiles an instrumented ARM64 DLL (`build.ps1 -InstrumentOnly`), trains it on a Windows on Arm runner and builds the ARM64 release from that profile. That chain runs alongside the x64 build, on its own runners.
 
+The workflow's first and last jobs are scripts too, so you can see what a run would do without starting one. `tools\pdfium\resolve.ps1` picks the branch and decides whether the run builds, publishes the release and opens the bump PR: `pwsh tools/pdfium/resolve.ps1 -Scheduled` shows what the daily run would do. `tools\pdfium\publish.ps1` writes the checksums, publishes the release (`-Release`) and updates the pin; without `-PullRequest` it leaves the pin changes in your working tree instead of opening the PR.
+
 To compare builds, for instance after changing the training or the build flags:
 
 ```
