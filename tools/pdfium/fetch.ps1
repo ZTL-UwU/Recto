@@ -19,6 +19,20 @@ if (-not $ExpectedSha256) {
 
 $expectedMachine = if ($Rid -eq "win-arm64") { 0xAA64 } else { 0x8664 }
 
+# Get-FileHash lives in Microsoft.PowerShell.Utility, which Windows PowerShell can fail to load when it inherits
+# PowerShell 7's PSModulePath (as on the GitHub Actions runners), so hash with .NET directly.
+function Get-Sha256([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '')
+    }
+    finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
+}
+
 function Test-PdfiumDll([string]$Path) {
     if (-not (Test-Path $Path)) { return $false }
     $bytes = [IO.File]::ReadAllBytes($Path)
@@ -29,7 +43,7 @@ function Test-PdfiumDll([string]$Path) {
     if ($machine -ne $expectedMachine) {
         throw ("{0} is for machine 0x{1:X4}, expected 0x{2:X4} ({3})." -f $Path, $machine, $expectedMachine, $Rid)
     }
-    $actual = (Get-FileHash -Path $Path -Algorithm SHA256).Hash
+    $actual = Get-Sha256 $Path
     return $actual -eq $ExpectedSha256.Trim().ToUpperInvariant()
 }
 
@@ -85,7 +99,7 @@ try {
         }
 
         if (-not (Test-PdfiumDll $extractedDll)) {
-            $actual = (Get-FileHash -Path $extractedDll -Algorithm SHA256).Hash
+            $actual = Get-Sha256 $extractedDll
             throw "SHA-256 mismatch for $Rid pdfium.dll: expected '$ExpectedSha256', got '$actual'."
         }
 
