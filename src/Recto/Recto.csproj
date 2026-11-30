@@ -99,6 +99,22 @@
         <_Parameter2>$(_BuildInfo)</_Parameter2>
       </AssemblyAttribute>
     </ItemGroup>
+    <!-- Pinned PDFium release from build/Pdfium.props, so About can identify the matching DLL's branch
+         and tell when a local or swapped pdfium.dll is in use instead. -->
+    <ItemGroup Condition="'$(RectoPdfiumVersion)' != '' and '$(RectoPdfiumBranch)' != '' and '$(_RectoPdfiumExpectedSha)' != ''">
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>PdfiumVersion</_Parameter1>
+        <_Parameter2>$(RectoPdfiumVersion)</_Parameter2>
+      </AssemblyAttribute>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>PdfiumBranch</_Parameter1>
+        <_Parameter2>$(RectoPdfiumBranch)</_Parameter2>
+      </AssemblyAttribute>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>PdfiumSha256</_Parameter1>
+        <_Parameter2>$(_RectoPdfiumExpectedSha)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
   </Target>
   <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' and '$(Platform)' == 'ARM64'">
     <RuntimeIdentifier>win-arm64</RuntimeIdentifier>

@@ -316,6 +316,32 @@ internal static class Dialogs
                 IsTextSelectionEnabled = true,
             });
         }
+        if (PdfiumInfo.Current is { } pdfium)
+        {
+            var pdfiumStack = new StackPanel { Spacing = 2, Margin = new Thickness(0, 4, 0, 0) };
+            pdfiumStack.Children.Add(new TextBlock
+            {
+                Text = Strings.Format("AboutPdfium", pdfium.DisplayVersion),
+                Style = AppStyle("SecondaryTextBlockStyle"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+            });
+            if (!string.IsNullOrEmpty(pdfium.Details))
+            {
+                pdfiumStack.Children.Add(new TextBlock
+                {
+                    Text = pdfium.Details,
+                    Style = AppStyle("SecondaryCaptionTextBlockStyle"),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    TextAlignment = TextAlignment.Center,
+                    TextWrapping = TextWrapping.Wrap,
+                    IsTextSelectionEnabled = true,
+                });
+            }
+            panel.Children.Add(pdfiumStack);
+        }
         panel.Children.Add(new TextBlock
         {
             Text = Strings.Get("AboutDescription"),

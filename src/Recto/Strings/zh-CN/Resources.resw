@@ -1009,6 +1009,12 @@
   <data name="AboutDescription" xml:space="preserve">
     <value>一款简洁的 Windows 文档查看器，灵感来自 GNOME Papers。PDF 渲染由 PDFium 提供。</value>
   </data>
+  <data name="AboutPdfium" xml:space="preserve">
+    <value>PDFium {0}</value>
+  </data>
+  <data name="PdfiumDescription" xml:space="preserve">
+    <value>PDF 渲染引擎</value>
+  </data>
 
   <!-- Document view -->
   <data name="DocumentName" xml:space="preserve">

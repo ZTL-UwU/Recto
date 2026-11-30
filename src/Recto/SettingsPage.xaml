@@ -180,6 +180,15 @@
                     IsTextSelectionEnabled="True"
                     Style="{StaticResource SecondaryTextBlockStyle}" />
             </controls:SettingsCard>
+            <controls:SettingsCard x:Name="PdfiumCard" Header="PDFium">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE950;" />
+                </controls:SettingsCard.HeaderIcon>
+                <TextBlock
+                    x:Name="PdfiumVersionText"
+                    IsTextSelectionEnabled="True"
+                    Style="{StaticResource SecondaryTextBlockStyle}" />
+            </controls:SettingsCard>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

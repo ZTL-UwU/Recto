@@ -1008,6 +1008,12 @@
   <data name="AboutDescription" xml:space="preserve">
     <value>A simple document viewer for Windows, inspired by GNOME Papers. PDF rendering by PDFium.</value>
   </data>
+  <data name="AboutPdfium" xml:space="preserve">
+    <value>PDFium {0}</value>
+  </data>
+  <data name="PdfiumDescription" xml:space="preserve">
+    <value>PDF rendering engine</value>
+  </data>
 
   <!-- Document view -->
   <data name="DocumentName" xml:space="preserve">
