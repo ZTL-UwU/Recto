@@ -13,6 +13,9 @@ internal static class Chart
     // 36 px padding left and right.
     private const int Width = 1080, PanelWidth = Width - 36 - 36;
 
+    /// <summary>Apps measured but left out of the chart unless --apps names them.</summary>
+    public static readonly string[] HiddenByDefault = ["Folio"];
+
     public static void Render(BenchResults results, IReadOnlyList<string> apps, string png)
     {
         var viewers = apps.Where(a => results.Results.Any(r => r.App == a)).ToList();
@@ -136,8 +139,9 @@ internal static class Chart
                 }
                 else
                 {
-                    svg.Append($"""<text x="{N(X(0) + 8)}" y="{N(center + 4.5)}" font-size="12.5" font-style="italic" fill="#a3afc0">no result</text>""");
-                    values.Add($"{app} no result");
+                    string missing = document.Skipped?.Contains(app) == true ? "skipped" : "no result";
+                    svg.Append($"""<text x="{N(X(0) + 8)}" y="{N(center + 4.5)}" font-size="12.5" font-style="italic" fill="#a3afc0">{missing}</text>""");
+                    values.Add($"{app} {missing}");
                 }
             }
             description.Add($"{document.Name}: {string.Join(", ", values)}");

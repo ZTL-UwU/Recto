@@ -12,7 +12,7 @@ internal sealed class Options
 {
     private static readonly Dictionary<string, string[]> Known = new()
     {
-        ["bench"] = ["apps", "runs", "warmup", "settle", "timeout", "cooldown", "fraction", "recto", "folio", "thumbnail-size", "out", "save-frames", "close-running", "viewer", "thumbnail"],
+        ["bench"] = ["apps", "runs", "warmup", "settle", "timeout", "cooldown", "fraction", "recto", "folio", "pdf", "pdf-skip", "thumbnail-size", "out", "save-frames", "close-running", "viewer", "thumbnail"],
         ["chart"] = ["apps", "out"],
         ["icon"] = [],
         ["pgo-train"] = ["corpus"],
@@ -170,6 +170,10 @@ internal static class Apps
     public static string? Edge() => FromAppPaths("msedge.exe") ?? FirstExisting(
         @"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
         @"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe");
+
+    public static string? Firefox() => FromAppPaths("firefox.exe") ?? FirstExisting(
+        @"%ProgramFiles%\Mozilla Firefox\firefox.exe",
+        @"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe");
 
     public static string? Sumatra() => FromAppPaths("SumatraPDF.exe") ?? FirstExisting(
         @"%LOCALAPPDATA%\SumatraPDF\SumatraPDF.exe",

@@ -5,7 +5,7 @@ namespace Recto.Tools.Bench;
 /// <summary>A PDF viewer the benchmark starts.</summary>
 internal sealed class Viewer : IDisposable
 {
-    public static readonly string[] All = ["Recto", "Edge", "Acrobat", "Sumatra", "Folio"];
+    public static readonly string[] All = ["Recto", "Edge", "Firefox", "Acrobat", "Sumatra", "Folio"];
 
     public required string Name { get; init; }
 
@@ -92,6 +92,18 @@ internal sealed class Viewer : IDisposable
                     "--disable-background-networking --disable-component-update --new-window";
                 return new Viewer { Name = name, Exe = edge, Arguments = f => $"{flags} {Quote(f)}", Scratch = scratch };
 
+            case "Firefox":
+                if (Apps.Firefox() is not { } firefox) return null;
+                // A blank profile of its own, as for Edge: -no-remote keeps a Firefox that's already running from taking
+                // the file, and the prefs skip the first-run pages and default browser prompt, and turn off what would
+                // otherwise download or phone home during a run (telemetry, experiments, safe browsing lists, the
+                // update and add-on timers). Runs are ended by killing it, so it mustn't offer to restore the session
+                // or, after a few of them, to start in troubleshoot mode. PDFs open in its built-in viewer, PDF.js.
+                Directory.CreateDirectory(scratch);
+                File.WriteAllLines(Path.Combine(scratch, "user.js"), FirefoxPrefs.Select(p => $"user_pref(\"{p.Key}\", {p.Value});"));
+                string profile = $"-profile {Quote(scratch)} -no-remote -new-instance";
+                return new Viewer { Name = name, Exe = firefox, Arguments = f => $"{profile} {Quote(f)}", Scratch = scratch };
+
             case "Acrobat":
                 if ((Apps.FromAppPaths("Acrobat.exe") ?? Apps.FromAppPaths("AcroRd32.exe")) is not { } acrobat) return null;
                 return new Viewer { Name = name, Exe = acrobat, Arguments = Quote, Images = ["Acrobat", "AcroRd32", "AcroCEF", "RdrCEF"] };
@@ -118,4 +130,38 @@ internal sealed class Viewer : IDisposable
     }
 
     private static string Quote(string path) => $"\"{path}\"";
+
+    /// <summary>Firefox prefs for the benchmark profile, as JavaScript values.</summary>
+    private static readonly Dictionary<string, string> FirefoxPrefs = new()
+    {
+        // First run and startup.
+        ["browser.shell.checkDefaultBrowser"] = "false",
+        ["browser.aboutwelcome.enabled"] = "false",
+        ["browser.startup.homepage_override.mstone"] = "\"ignore\"",
+        ["startup.homepage_welcome_url"] = "\"\"",
+        ["startup.homepage_welcome_url.additional"] = "\"\"",
+        ["datareporting.policy.firstRunURL"] = "\"\"",
+        ["datareporting.policy.dataSubmissionPolicyBypassNotification"] = "true",
+        ["browser.sessionstore.resume_from_crash"] = "false",
+        ["toolkit.startup.max_resumed_crashes"] = "-1",
+        // Background downloads and reporting.
+        ["datareporting.healthreport.uploadEnabled"] = "false",
+        ["datareporting.policy.dataSubmissionEnabled"] = "false",
+        ["toolkit.telemetry.enabled"] = "false",
+        ["toolkit.telemetry.unified"] = "false",
+        ["toolkit.telemetry.server"] = "\"\"",
+        ["app.normandy.enabled"] = "false",
+        ["app.shield.optoutstudies.enabled"] = "false",
+        ["messaging-system.rsexperimentloader.enabled"] = "false",
+        ["browser.safebrowsing.malware.enabled"] = "false",
+        ["browser.safebrowsing.phishing.enabled"] = "false",
+        ["browser.safebrowsing.downloads.enabled"] = "false",
+        ["browser.safebrowsing.update.enabled"] = "false",
+        ["network.captive-portal-service.enabled"] = "false",
+        ["network.connectivity-service.enabled"] = "false",
+        ["extensions.update.enabled"] = "false",
+        ["extensions.getAddons.cache.enabled"] = "false",
+        ["app.update.timerFirstInterval"] = "2147483647",
+        ["app.update.background.scheduling.enabled"] = "false",
+    };
 }
