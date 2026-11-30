@@ -8,8 +8,9 @@ Scripts for working on Recto, in `tools/`. They need what [building](building.md
 | `dotnet run --project tools/Recto.Tools -- bench` | Measures Recto and other PDF viewers, and File Explorer thumbnail handlers |
 | `dotnet run --project tools/Recto.Tools -- chart <results.json>` | Redraws a benchmark chart |
 | `dotnet run --project tools/Recto.Tools -- icon` | Rebuilds the app icon files |
-| `dotnet run --project tools/Recto.Tools -- pgo-train --dll <pdfium.dll>` | Exercises an instrumented `pdfium.dll` to record a PGO profile |
+| `dotnet run --project tools/Recto.Tools -- pdfium-bench --dlls <a.dll,b.dll>` | Times builds of `pdfium.dll` against each other |
 | `tools\pdfium\build.ps1 -Arch x64\|arm64` | Builds Recto's custom PGO + ThinLTO + `-O3` `pdfium.dll` |
+| `tools\pdfium\train.ps1` | Records a PGO profile with an instrumented `pdfium.dll` (`build.ps1` runs it) |
 
 ## Trying a build
 
@@ -76,6 +77,27 @@ dotnet run --project tools/Recto.Tools -- chart out\bench\<date-time>\results.js
 | `--cooldown` | 0.5 | Seconds between runs |
 | `--fraction` | 0.01 | Share of a window the band must cover; low enough for a page at fit-page zoom, high enough that a thumbnail doesn't count |
 | `--out <dir>` | `out\bench\<date-time>` | Where results go |
+
+## PDFium builds
+
+`tools\pdfium\build.ps1` builds `pdfium.dll` with profile-guided optimization: an instrumented build runs a training workload, and the profile it records steers the optimized build. Code that never runs in training is optimized as cold, for size, so the training has to cover what documents use, not just what's fast to check. `tools\pdfium\train.ps1` builds Recto.Tools against the instrumented DLL and runs `pgo-train`, which goes through Recto's own PDF code and thumbnail handler (`tools/Recto.Tools/Pdfium/Workload.cs`): opening, scrolling, zoomed tiles, thumbnails, rotation, dark mode, text and search, printing through GDI, annotating and saving. It runs that over the benchmark documents, then once over PDFium's own test files (some 700 of them, from `testing/resources`), for fonts, filters and drawing the benchmark documents don't have. It reports how many of the DLL's functions ran.
+
+A profile only fits the architecture it was recorded on, so the **Build PDFium** workflow cross-compiles an instrumented ARM64 DLL (`build.ps1 -InstrumentOnly`), trains it on a Windows on Arm runner and builds the ARM64 release from that profile.
+
+To compare builds, for instance after changing the training or the build flags:
+
+```
+dotnet run --project tools/Recto.Tools -c Release -- pdfium-bench --dlls out\old\pdfium.dll,out\new\pdfium.dll --docs <folder of PDFs>
+```
+
+Each DLL gets its own copy of Recto.Tools in `out\pdfium-bench\tools`, and the copies take turns, each run in its own process, so a change in clock speed or background load hits them all alike. Each run goes over every document once to warm up, then times each step of the workload; the report gives each step's median per DLL, against the first DLL. Give the DLLs different file names, which label the results. The benchmark documents are always included, but the profile was trained on them, so also pass `--docs` with PDFs of your own to see how the build does on documents it hasn't seen. Results go to `out\pdfium-bench\<date-time>\`.
+
+| Option | Default | |
+| --- | --- | --- |
+| `--dlls` | | The `pdfium.dll` builds to compare, the first being the baseline |
+| `--docs <folder>` | | More PDFs to time, besides the benchmark documents |
+| `--rounds` | 5 | Processes per DLL |
+| `--iterations` | 2 | Timed runs per document in each process, after the warm-up |
 
 ## App icon
 

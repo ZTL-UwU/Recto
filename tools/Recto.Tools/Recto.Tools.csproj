@@ -9,6 +9,14 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
+  <!-- pgo-train and pdfium-bench drive PDFium through Recto's own PDF code and thumbnail handler, compiled in as the
+       tests do, so the PGO profile and the measurements follow what the app calls. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\Recto\Pdf\*.cs" Link="App\Pdf\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\Recto\Services\LaunchPolicy.cs" Link="App\Services\LaunchPolicy.cs" />
+    <Compile Include="..\..\src\Recto\Strings.cs" Link="App\Strings.cs" />
+    <Compile Include="..\..\src\Recto.Thumbnails\*.cs" Link="Thumbnails\%(Filename)%(Extension)" />
+  </ItemGroup>
   <!-- The thumbnail benchmark puts the same custom pdfium.dll next to Recto's thumbnail handler for this process's architecture. -->
   <Import Project="..\..\build\Pdfium.targets" />
 </Project>

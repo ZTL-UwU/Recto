@@ -4,8 +4,11 @@
 //                            File Explorer thumbnail handlers make a thumbnail of it
 //   chart <results.json>     redraws the chart of an earlier bench run
 //   icon                     rebuilds the app icon files from tools/Recto.Tools/AppIcon
+//   pgo-train                records a PGO profile with an instrumented pdfium.dll
+//   pdfium-bench             times builds of pdfium.dll against each other
 using Recto.Tools;
 using Recto.Tools.Bench;
+using Recto.Tools.Pdfium;
 
 const string Usage = """
     Usage: dotnet run --project tools/Recto.Tools -- <command> [options]
@@ -17,7 +20,10 @@ const string Usage = """
               --thumbnail-size 256   --close-running   --save-frames   --settle 5   --timeout 60   --out <dir>
       chart   Redraws a bench chart: chart <results.json> [--apps Recto,Edge] [--out <png>]
       icon    Rebuilds src/Recto/Assets/AppIcon.* and the package logos from tools/Recto.Tools/AppIcon.
-      pgo-train  Exercises an instrumented pdfium.dll (--dll <path>) to produce a PGO profile.
+      pgo-train  Runs Recto's PDFium workload to record a PGO profile, with the instrumented pdfium.dll this tool
+                 was built with (-p:RectoPdfiumDll=<path>). --corpus <folder> also goes once over the PDFs in it.
+      pdfium-bench  Times builds of pdfium.dll against each other on Recto's workload, each in its own processes:
+                 --dlls <a.dll,b.dll>   --docs <folder of extra PDFs>   --rounds 5   --iterations 2
 
     See docs/tools.md.
     """;
@@ -32,6 +38,8 @@ try
         "chart" => ChartCommand.RunAsync,
         "icon" => IconCommand.RunAsync,
         "pgo-train" => PgoTrainCommand.RunAsync,
+        "pdfium-bench" => PdfiumBenchCommand.RunAsync,
+        "pdfium-bench-run" => PdfiumBenchCommand.RunChildAsync,
         "thumbnail-host" => ThumbnailHost.ServeAsync,
         _ => null,
     };
