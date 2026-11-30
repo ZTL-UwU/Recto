@@ -196,8 +196,8 @@ Replace-Once (Join-Path $pdfium "build\config\compiler\BUILD.gn") `
 
 # 5. Adapt Chromium's hardcoded Windows SDK version & NTDDI macro to the installed SDK.
 #    Whether to adapt (and so build without clang modules) is decided from the committed files, not from whether this
-#    run patched them: an -SkipSync run (the ARM64 cross-compile) finds them already patched by the x64 run, and must
-#    still turn clang modules off against the same mismatched SDK.
+#    run patched them: an -SkipSync run (an ARM64 build in a checkout an x64 build already used, say) finds them
+#    already patched, and must still turn clang modules off against the same mismatched SDK.
 $buildRepo = Join-Path $pdfium "build"
 function Get-PristineBuildFile([string]$RelativePath) {
     $text = git -C $buildRepo show "HEAD:$RelativePath" 2>$null

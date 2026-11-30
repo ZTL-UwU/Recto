@@ -82,7 +82,7 @@ dotnet run --project tools/Recto.Tools -- chart out\bench\<date-time>\results.js
 
 `tools\pdfium\build.ps1` builds `pdfium.dll` with profile-guided optimization: an instrumented build runs a training workload, and the profile it records steers the optimized build. Code that never runs in training is optimized as cold, for size, so the training has to cover what documents use, not just what's fast to check. `tools\pdfium\train.ps1` builds Recto.Tools against the instrumented DLL and runs `pgo-train`, which goes through Recto's own PDF code and thumbnail handler (`tools/Recto.Tools/Pdfium/Workload.cs`): opening, scrolling, zoomed tiles, thumbnails, rotation, dark mode, text and search, printing through GDI, annotating and saving. It runs that over the benchmark documents, then once over PDFium's own test files (some 700 of them, from `testing/resources`), for fonts, filters and drawing the benchmark documents don't have. It reports how many of the DLL's functions ran.
 
-A profile only fits the architecture it was recorded on, so the **Build PDFium** workflow cross-compiles an instrumented ARM64 DLL (`build.ps1 -InstrumentOnly`), trains it on a Windows on Arm runner and builds the ARM64 release from that profile.
+A profile only fits the architecture it was recorded on, so the **Build PDFium** workflow cross-compiles an instrumented ARM64 DLL (`build.ps1 -InstrumentOnly`), trains it on a Windows on Arm runner and builds the ARM64 release from that profile. That chain runs alongside the x64 build, on its own runners.
 
 To compare builds, for instance after changing the training or the build flags:
 

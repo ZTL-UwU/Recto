@@ -151,8 +151,7 @@ jobs:
 
           echo "Resolved: should_build=${SHOULD_BUILD} branch=${BRANCH} version=${VERSION} commit=${PDFIUM_COMMIT}"
 
-  # x64: 2-phase PGO + ThinLTO + -O3 + SSE4.2, trained here. Also cross-compiles the instrumented win-arm64 DLL, which
-  # train-arm64 runs on Windows on Arm: a profile recorded on x64 misses ARM64's own code paths (NEON, Highway's targets).
+  # x64: 2-phase PGO + ThinLTO + -O3 + SSE4.2, trained here. Runs alongside instrument-arm64, whose chain is longer.
   build-pdfium:
     needs: check
     if: needs.check.outputs.should_build == 'true'
@@ -176,18 +175,6 @@ jobs:
             -WorkDir "out/pdfium-build" `
             -OutDir "out/pdfium-release"
 
-      - name: Build instrumented win-arm64 for training
-        shell: pwsh
-        run: |
-          pwsh -NoProfile -ExecutionPolicy Bypass -File tools/pdfium/build.ps1 `
-            -Branch "${{ needs.check.outputs.branch }}" `
-            -Version "${{ needs.check.outputs.version }}" `
-            -Arch arm64 `
-            -WorkDir "out/pdfium-build" `
-            -OutDir "out/pdfium-release" `
-            -InstrumentOnly `
-            -SkipSync
-
       - name: Smoke test win-x64 pdfium.dll with Recto.Tests
         shell: pwsh
         run: |
@@ -207,13 +194,35 @@ jobs:
           name: pdfium-licenses
           path: out/pdfium-build/stage_win-x64/licenses
 
+  # Cross-compiles the instrumented win-arm64 DLL, which train-arm64 runs on Windows on Arm: a profile recorded on x64
+  # misses ARM64's own code paths (NEON, Highway's targets).
+  instrument-arm64:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Build instrumented win-arm64 for training
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools/pdfium/build.ps1 `
+            -Branch "${{ needs.check.outputs.branch }}" `
+            -Revision "${{ needs.check.outputs.pdfium_commit }}" `
+            -Version "${{ needs.check.outputs.version }}" `
+            -Arch arm64 `
+            -WorkDir "out/pdfium-build" `
+            -OutDir "out/pdfium-release" `
+            -InstrumentOnly
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pgo-train-win-arm64
           path: out/pdfium-release/pgo-train-win-arm64
 
   train-arm64:
-    needs: [check, build-pdfium]
+    needs: [check, instrument-arm64]
     runs-on: windows-11-arm
     timeout-minutes: 45
     steps:
