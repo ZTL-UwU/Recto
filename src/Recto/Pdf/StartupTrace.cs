@@ -7,7 +7,7 @@ namespace Recto;
 /// <summary>Lets the sampler, which only the app compiles, hand its samples to the trace.</summary>
 internal static class StackSamplerHook
 {
-    public static Func<IEnumerable<string>>? Lines;
+    public static Func<IEnumerable<string>>? Lines = null;
 }
 
 internal static class StartupTrace

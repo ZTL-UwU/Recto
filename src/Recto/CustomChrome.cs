@@ -43,9 +43,9 @@ internal sealed unsafe class CustomChrome
         _root = host;
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
 
-        _minimize = CreateButton("", "CaptionMinimize", out _);
-        _maximize = CreateButton("", "CaptionMaximize", out _maximizeGlyph);
-        _close = CreateButton("", "CaptionClose", out _);
+        _minimize = CreateButton("", Strings.Get("CaptionMinimize"), out _);
+        _maximize = CreateButton("", Strings.Get("CaptionMaximize"), out _maximizeGlyph);
+        _close = CreateButton("", Strings.Get("CaptionClose"), out _);
         // Red when the pointer is over it, as Windows' own.
         var red = Windows.UI.Color.FromArgb(0xFF, 0xC4, 0x2B, 0x1C);
         _close.Resources["CaptionButtonBackgroundPointerOver"] = new SolidColorBrush(red);
@@ -79,11 +79,10 @@ internal sealed unsafe class CustomChrome
         UpdateMaximized();
     }
 
-    private static Button CreateButton(string glyph, string name, out FontIcon icon)
+    private static Button CreateButton(string glyph, string text, out FontIcon icon)
     {
         icon = new FontIcon { Glyph = glyph, FontSize = 10 };
         var button = new Button { Content = icon, Style = (Style)Application.Current.Resources["CaptionButtonStyle"] };
-        string text = Strings.Get(name);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, text);
         ToolTipService.SetToolTip(button, text);
         return button;
