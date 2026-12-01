@@ -198,6 +198,7 @@ public sealed partial class MainWindow : Window
             void OnRendering(object? sender, object e)
             {
                 CompositionTarget.Rendering -= OnRendering;
+                StartupProbe.MarkWindowShown();
                 DispatcherQueue.TryEnqueue(() => _firstFrame.TrySetResult());
             }
             CompositionTarget.Rendering += OnRendering;
@@ -468,6 +469,7 @@ public sealed partial class MainWindow : Window
         void OnRendering(object? sender, object e)
         {
             CompositionTarget.Rendering -= OnRendering;
+            StartupProbe.MarkFirstPageDrawn();
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, FillSidebar);
         }
         CompositionTarget.Rendering += OnRendering;

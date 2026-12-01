@@ -9,6 +9,7 @@ Scripts for working on Recto, in `tools/`. They need what [building](building.md
 | `dotnet run --project tools/Recto.Tools -- chart <results.json>` | Redraws a benchmark chart |
 | `dotnet run --project tools/Recto.Tools -- icon` | Rebuilds the app icon files |
 | `dotnet run --project tools/Recto.Tools -- pdfium-bench --dlls <a.dll,b.dll>` | Times builds of `pdfium.dll` against each other |
+| `dotnet run --project tools/Recto.Tools -- ci-bench --base <dir> --head <dir>` | Headless paired base-vs-head benchmark (used in CI PR comments) |
 | `tools\pdfium\build.ps1 -Arch x64\|arm64` | Builds Recto's custom PGO + ThinLTO + `-O3` `pdfium.dll` |
 | `tools\pdfium\train.ps1` | Records a PGO profile with an instrumented `pdfium.dll` (`build.ps1` runs it) |
 
@@ -108,6 +109,23 @@ Each DLL gets its own copy of Recto.Tools in `out\pdfium-bench\tools`, and the c
 | `--docs <folder>` | | More PDFs to time, besides the benchmark documents |
 | `--rounds` | 5 | Processes per DLL |
 | `--iterations` | 2 | Timed runs per document in each process, after the warm-up |
+
+## CI benchmark
+
+`.github/workflows/bench.yml` builds base and head in parallel (tools, thumbnail handler, and Native AOT `Recto.exe`), then runs `ci-bench` on a single runner with interleaved alternating-order processes to cancel out VM noise, and posts (or updates) a PR comment with the results. Head is the PR's merge commit and base is its first parent, so the comparison holds only the PR's changes even after the base branch moves. Failures on head that base doesn't have (a viewer that doesn't start or crashes, a thumbnail that fails) are flagged at the top of the comment and fail the check:
+
+- **Viewer startup & memory** (`Recto.exe`): uses an opt-in in-app WinUI probe (`RECTO_BENCH_OUT`, no `Windows.Graphics.Capture` required) to record launch → `Main`, launch → first window frame, launch → page 1's frame, plus settled private working set, peak working set, and commit. The frame marks are taken as WinUI starts rendering the frame (`CompositionTarget.Rendering`), slightly before it's on screen.
+- **PDF workload** (`tools/Recto.Tools/Pdfium/Workload.cs`): wall time and managed allocations per step on the generated benchmark documents (`short.pdf` and `heavy.pdf`), plus median process peak working set and commit.
+- **Thumbnail handler** (`src/Recto.Thumbnails`): out-of-process COM rendering time, stream call count, bytes read, and cold host load time.
+- **Binary sizes**: `Recto.exe`, `Recto.Thumbnails.dll`, and `pdfium.dll`.
+
+To run it locally against two built folders:
+
+```powershell
+dotnet run --project tools/Recto.Tools -c Release -- ci-bench --base <base-tools-dir> --head <head-tools-dir> --base-thumbnail <base-dll> --head-thumbnail <head-dll> --base-app <base-recto.exe> --head-app <head-recto.exe>
+```
+
+Results go to `out\ci-bench\<date-time>\` (or `--out <dir>`): `results.json`, `samples.jsonl` and `summary.md`.
 
 ## App icon
 

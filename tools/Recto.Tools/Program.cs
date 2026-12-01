@@ -6,6 +6,7 @@
 //   icon                     rebuilds the app icon files from tools/Recto.Tools/AppIcon
 //   pgo-train                records a PGO profile with an instrumented pdfium.dll
 //   pdfium-bench             times builds of pdfium.dll against each other
+//   ci-bench                 headless paired base-vs-head benchmark for CI pull requests
 using Recto.Tools;
 using Recto.Tools.Bench;
 using Recto.Tools.Pdfium;
@@ -25,6 +26,11 @@ const string Usage = """
                  was built with (-p:RectoPdfiumDll=<path>). --corpus <folder> also goes once over the PDFs in it.
       pdfium-bench  Times builds of pdfium.dll against each other on Recto's workload, each in its own processes:
                  --dlls <a.dll,b.dll>   --docs <folder of extra PDFs>   --rounds 5   --iterations 2
+      ci-bench  Paired A/B benchmark comparing base and head builds of Recto.Tools, Recto.Thumbnails.dll, and
+                 Recto.exe (via in-app startup probe), writing results.json and a PR-ready summary.md:
+                 --base <dir|exe>   --head <dir|exe>   --base-thumbnail <dll>   --head-thumbnail <dll>
+                 --base-app <dir|exe>   --head-app <dir|exe>   --base-label <label>   --head-label <label>
+                 --rounds 5   --iterations 2   --viewer-runs 5   --out <dir>
 
     See docs/tools.md.
     """;
@@ -41,6 +47,7 @@ try
         "pgo-train" => PgoTrainCommand.RunAsync,
         "pdfium-bench" => PdfiumBenchCommand.RunAsync,
         "pdfium-bench-run" => PdfiumBenchCommand.RunChildAsync,
+        "ci-bench" => CiBenchCommand.RunAsync,
         "thumbnail-host" => ThumbnailHost.ServeAsync,
         _ => null,
     };

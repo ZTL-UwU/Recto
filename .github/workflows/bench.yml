@@ -1,0 +1,199 @@
+name: Benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - '!src/Recto/Strings/**'
+      - '!src/Recto/Assets/**'
+      - 'build/**'
+      - 'tools/Recto.Tools/**'
+      - '.github/workflows/bench.yml'
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Git ref to compare against (default: main)"
+        required: false
+        default: "main"
+      rounds:
+        description: "Interleaved workload rounds per build"
+        required: false
+        default: "5"
+      viewer_runs:
+        description: "Interleaved viewer startup probe runs per build"
+        required: false
+        default: "5"
+
+# Build and bench jobs run code from the PR, so they only get read access; the comment job, which runs none, can write.
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.side }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      matrix:
+        side: [base, head]
+    steps:
+      # On a PR both sides come from the same merge commit (github.sha): head is the commit itself and base is its
+      # first parent, the base branch it merges into. So the comparison holds only the PR's changes, even after the
+      # base branch has moved on.
+      - name: Checkout ${{ matrix.side }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || (matrix.side == 'base' && (inputs.base_ref || 'main') || '') }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && matrix.side == 'base' && 2 || 1 }}
+          persist-credentials: false
+
+      - name: Check out the merge commit's base parent
+        if: github.event_name == 'pull_request' && matrix.side == 'base'
+        shell: pwsh
+        run: |
+          git checkout --detach HEAD^1
+          if ($LASTEXITCODE) { throw "Couldn't check out the merge commit's first parent" }
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build tools, thumbnail handler, and app
+        shell: pwsh
+        run: |
+          dotnet build tools/Recto.Tools/Recto.Tools.csproj -c Release -o out/ci-bench-build/tools
+          if ($LASTEXITCODE) { throw "Recto.Tools build failed" }
+
+          dotnet publish src/Recto.Thumbnails/Recto.Thumbnails.csproj -c Release -r win-x64 -o out/ci-bench-build/thumbnails
+          if ($LASTEXITCODE) { throw "Recto.Thumbnails publish failed" }
+          Copy-Item out/ci-bench-build/tools/pdfium.dll out/ci-bench-build/thumbnails/pdfium.dll -Force
+
+          dotnet publish src/Recto/Recto.csproj -c Release -p:Platform=x64 -r win-x64 -o out/ci-bench-build/app
+          if ($LASTEXITCODE) { throw "Recto publish failed" }
+
+          (git rev-parse --short=7 HEAD).Trim() | Set-Content -Path out/ci-bench-build/commit.txt -Encoding UTF8
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-bench-${{ matrix.side }}
+          path: out/ci-bench-build/
+          retention-days: 1
+
+  bench:
+    name: Run benchmark
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-bench-base
+          path: out/ci-bench-builds/base
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-bench-head
+          path: out/ci-bench-builds/head
+
+      # Viewer startup & memory use Recto's opt-in RECTO_BENCH_OUT in-app probe (no Windows.Graphics.Capture required).
+      - name: Run paired benchmark
+        shell: pwsh
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref || inputs.base_ref || 'main' }}
+          HEAD_PREFIX: ${{ github.event_name == 'pull_request' && 'pr' || github.ref_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          ROUNDS: ${{ inputs.rounds || '5' }}
+          VIEWER_RUNS: ${{ inputs.viewer_runs || '5' }}
+        run: |
+          # The base build's own commit: on a PR, the base branch as of the merge commit that was built.
+          $baseSha = (Get-Content out/ci-bench-builds/base/commit.txt -Raw).Trim()
+          $headSha = $env:HEAD_SHA.Substring(0, 7)
+          $baseLabel = "$($env:BASE_REF)@$baseSha"
+          $headLabel = "$($env:HEAD_PREFIX)@$headSha"
+
+          & out/ci-bench-builds/head/tools/Recto.Tools.exe ci-bench `
+            --base "out/ci-bench-builds/base/tools" `
+            --head "out/ci-bench-builds/head/tools" `
+            --base-thumbnail "out/ci-bench-builds/base/thumbnails/Recto.Thumbnails.dll" `
+            --head-thumbnail "out/ci-bench-builds/head/thumbnails/Recto.Thumbnails.dll" `
+            --base-app "out/ci-bench-builds/base/app/Recto.exe" `
+            --head-app "out/ci-bench-builds/head/app/Recto.exe" `
+            --base-label $baseLabel `
+            --head-label $headLabel `
+            --rounds $env:ROUNDS `
+            --iterations 2 `
+            --thumbnail-runs 5 `
+            --viewer-runs $env:VIEWER_RUNS `
+            --out "out/ci-bench/run"
+          $exitCode = $LASTEXITCODE
+
+          # ci-bench writes the summary before failing on head-only failures, so it's shown either way.
+          if (Test-Path "out/ci-bench/run/summary.md") {
+            Get-Content -Path "out/ci-bench/run/summary.md" -Raw -Encoding UTF8 |
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8
+          }
+          if ($exitCode) { throw "ci-bench failed with exit code $exitCode" }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ci-bench-results
+          path: out/ci-bench/run/
+
+  comment:
+    name: Update PR comment
+    needs: bench
+    # Also after a failed bench, whose summary says what failed; skipped if there's no summary to post.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: ci-bench-results
+          path: out/ci-bench/run
+
+      - name: Post or update the comment
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if (-not (Test-Path out/ci-bench/run/summary.md)) {
+            Write-Output "No summary to post."
+            exit 0
+          }
+          $repo = $env:GITHUB_REPOSITORY
+          $raw = gh api --paginate --slurp "repos/$repo/issues/$env:PR/comments?per_page=100"
+          if ($LASTEXITCODE) { throw "Failed to list PR comments" }
+          # Only this workflow's own comments: anyone quoting the marker keeps theirs.
+          $ids = @(($raw | Out-String | ConvertFrom-Json -NoEnumerate) | ForEach-Object { $_ } | ForEach-Object { $_ } |
+            Where-Object { $_.user.login -eq 'github-actions[bot]' -and $_.body -like '*<!-- recto-ci-bench -->*' } | ForEach-Object id)
+          if ($ids.Count -gt 0) {
+            gh api -X PATCH "repos/$repo/issues/comments/$($ids[-1])" -F body=@out/ci-bench/run/summary.md --silent
+            if ($LASTEXITCODE) { throw "Failed to update PR comment" }
+            if ($ids.Count -gt 1) {
+              foreach ($old in $ids[0..($ids.Count - 2)]) {
+                gh api -X DELETE "repos/$repo/issues/comments/$old" --silent
+              }
+            }
+          }
+          else {
+            gh api -X POST "repos/$repo/issues/$env:PR/comments" -F body=@out/ci-bench/run/summary.md --silent
+            if ($LASTEXITCODE) { throw "Failed to post PR comment" }
+          }

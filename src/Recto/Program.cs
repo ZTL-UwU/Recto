@@ -30,6 +30,7 @@ public static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        StartupProbe.Initialize();
         // A restart waits for the old process to let go of the single-instance lock, or it would hand it the files.
         if (args.FirstOrDefault(a => a.StartsWith(RestartAfter, StringComparison.Ordinal)) is { } restart
             && int.TryParse(restart.AsSpan(RestartAfter.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int pid))
