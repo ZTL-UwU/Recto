@@ -55,6 +55,14 @@ public sealed partial class DocumentView : UserControl
     private bool _inverted;
     private bool _presentation;
     private (bool Continuous, bool Dual, ZoomMode Mode, double Zoom) _beforePresentation;
+    /// <summary>
+    /// Target view of a <see cref="SetPresentation"/> transition while the window finishes switching
+    /// between FullScreen and Overlapped: the async resize can drop an in-flight ChangeView.
+    /// </summary>
+    private (int Page, double? CustomZoom)? _presentationTarget;
+    private int _presentationSyncRemaining;
+    private bool _switchingPresentation;
+    private bool _syncPendingView;
     private ZoomMode _zoomMode = ZoomMode.FitWidth;
     private int _currentPage;
     private int _currentRow;
@@ -243,6 +251,8 @@ public sealed partial class DocumentView : UserControl
         ReleaseHeld();
         _holdTimer.Tick -= OnHoldTimerTick;
         StopWheelZoom();
+        _presentationTarget = null;
+        _syncPendingView = false;
         _keyRoot?.RemoveHandler(PreviewKeyDownEvent, _ctrlKeyHandler);
         _keyRoot?.RemoveHandler(PreviewKeyUpEvent, _ctrlKeyHandler);
         _keyRoot = null;
@@ -310,6 +320,7 @@ public sealed partial class DocumentView : UserControl
         _textLoading.Clear();
         _lastVisible = Rect.Empty;
         StopWheelZoom();
+        _presentationTarget = null;
         _searchHits.Clear();
         _currentHit = null;
         ClearSelection();
@@ -351,6 +362,7 @@ public sealed partial class DocumentView : UserControl
     public void SetContinuous(bool value)
     {
         if (_continuous == value) return;
+        _presentationTarget = null;
         _continuous = value;
         UpdateHostAlignment();
         int page = _currentPage;
@@ -400,6 +412,7 @@ public sealed partial class DocumentView : UserControl
 
     private void RelayoutKeepingPage()
     {
+        _presentationTarget = null;
         AbandonGestures();
         int page = _currentPage;
         Relayout();
@@ -411,6 +424,7 @@ public sealed partial class DocumentView : UserControl
 
     public void SetZoomMode(ZoomMode mode)
     {
+        _presentationTarget = null;
         StopWheelZoom();
         _zoomMode = mode;
         ApplyZoomMode();
@@ -463,6 +477,7 @@ public sealed partial class DocumentView : UserControl
     private void ZoomByWheel(Point anchor, int delta)
     {
         if (_document is null || delta == 0) return;
+        _presentationTarget = null;
         if (_wheelTarget is null)
         {
             double z = Zoom;
@@ -538,6 +553,7 @@ public sealed partial class DocumentView : UserControl
 
     public void SetZoom(double zoom, Point? anchor = null, bool keepMode = false)
     {
+        _presentationTarget = null;
         StopWheelZoom();
         if (!keepMode) _zoomMode = ZoomMode.Custom;
         zoom = Math.Clamp(zoom, MinZoom, MaxZoom);
@@ -567,6 +583,7 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Turns to page <paramref name="index"/>, holding the pages in view on screen until the ones it turns to show.</summary>
     public void GoToPage(int index, Point? location = null)
     {
+        _presentationTarget = null;
         BeginJump();
         try
         {
@@ -803,7 +820,11 @@ public sealed partial class DocumentView : UserControl
         {
             var view = _leaving[leaving].View;
             _leaving.RemoveAt(leaving);
-            if (_leaving.Count == 0) _leaving = null;
+            if (_leaving.Count == 0)
+            {
+                _leaving = null;
+                if (_held.Count == 0) Restore([]);
+            }
             return view;
         }
         int held = _held.FindIndex(At);
@@ -901,48 +922,144 @@ public sealed partial class DocumentView : UserControl
     public void SetPresentation(bool value)
     {
         if (_presentation == value || _document is null) return;
+        StopWheelZoom();
         StopMiddleScroll();
         StopAutoScroll();
         StopKeyScroll();
         int page = _currentPage;
-        if (value)
+        double restoreZoom = 1;
+        _switchingPresentation = true;
+        try
         {
-            SetTool(AnnotationTool.None, _toolColor, _toolSize);
-            _ = CommitTextEditAsync();
-            Deselect();
-            HideFrame();
-            _beforePresentation = (_continuous, _dual, _zoomMode, Zoom);
-            _presentation = true;
-            _zoomMode = ZoomMode.FitPage;
-            _dual = false;
-            _scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
-            _scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
-            _root.Background = new SolidColorBrush(Colors.Black);
-            ClearSelection();
+            if (value)
+            {
+                SetTool(AnnotationTool.None, _toolColor, _toolSize);
+                _ = CommitTextEditAsync();
+                Deselect();
+                HideFrame();
+                _beforePresentation = (_continuous, _dual, _zoomMode, Zoom);
+                _presentation = true;
+                _zoomMode = ZoomMode.FitPage;
+                _dual = false;
+                _scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+                _scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
+                _root.Background = new SolidColorBrush(Colors.Black);
+                ClearSelection();
+            }
+            else
+            {
+                _presentation = false;
+                (_continuous, _dual, _zoomMode, restoreZoom) = _beforePresentation;
+                _scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                _scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+                _root.Background = null;
+            }
+            UpdateHostAlignment();
+            ReleaseHeld();
+            foreach (var view in _views.Values) view.Release();
+            _views.Clear();
+            _host.Children.Clear();
+            // A text box that couldn't be saved stays open until it can be.
+            if (_textEdit is { } edit) _host.Children.Add(edit.Box);
+            _currentRow = RowIndexOf(page);
+            Relayout(realize: false);
+            UpdateLayout();
         }
-        else
+        finally
         {
-            _presentation = false;
-            (_continuous, _dual, _zoomMode, double zoom) = _beforePresentation;
-            _scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-            _scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
-            _root.Background = null;
-            _lastZoom = zoom;
+            _switchingPresentation = false;
         }
-        UpdateHostAlignment();
-        ReleaseHeld();
-        foreach (var view in _views.Values) view.Release();
-        _views.Clear();
-        _host.Children.Clear();
-        // A text box that couldn't be saved stays open until it can be.
-        if (_textEdit is { } edit) _host.Children.Add(edit.Box);
-        _currentRow = RowIndexOf(page);
-        Relayout();
-        UpdateLayout();
-        if (_zoomMode == ZoomMode.Custom) SetZoom(_lastZoom, keepMode: true);
-        else ApplyZoomMode();
-        ShowPage(page);
+        _presentationTarget = (page, _zoomMode == ZoomMode.Custom ? Math.Clamp(restoreZoom, MinZoom, MaxZoom) : null);
+        _presentationSyncRemaining = 3;
+        ApplyPresentationTarget();
+        QueuePendingViewSync();
         Focus(FocusState.Programmatic);
+    }
+
+    private double PageTopOffset(int page, double zoom)
+    {
+        if (_pageRects.Length == 0) return 0;
+        var rect = _pageRects[Math.Clamp(page, 0, _pageRects.Length - 1)];
+        if (rect.IsEmpty) return 0;
+        return Math.Max(0, (rect.Top <= TopMargin + 1 ? 0 : rect.Top - (_presentation ? 0 : Spacing)) * zoom);
+    }
+
+    private (double Zoom, double VerticalOffset) ResolvePresentationTarget((int Page, double? CustomZoom) target)
+    {
+        double zoom = target.CustomZoom ?? (_zoomMode == ZoomMode.FitWidth ? FitWidthZoom() : FitPageZoom());
+        return (zoom, PageTopOffset(target.Page, zoom));
+    }
+
+    private bool IsAtView(double h, double v, double zoom)
+    {
+        double maxH = Math.Max(0, _host.Width * zoom - _scroller.ViewportWidth);
+        double maxV = Math.Max(0, _host.Height * zoom - _scroller.ViewportHeight);
+        return Math.Abs(_scroller.ZoomFactor - zoom) < 0.001
+            && Math.Abs(_scroller.HorizontalOffset - Math.Clamp(h, 0, maxH)) < 1.5
+            && Math.Abs(_scroller.VerticalOffset - Math.Clamp(v, 0, maxV)) < 1.5;
+    }
+
+    private void ApplyPresentationTarget()
+    {
+        if (_document is null || _presentationTarget is not { } target) return;
+        var (zoom, v) = ResolvePresentationTarget(target);
+        _pendingZoom = (float)zoom;
+        ScrollTo(0, v, (float)zoom, true);
+        ZoomChanged?.Invoke(this, EventArgs.Empty);
+        SetCurrentPage(target.Page);
+        UpdateRealization(true);
+    }
+
+    private void QueuePendingViewSync()
+    {
+        if (_syncPendingView) return;
+        _syncPendingView = true;
+        if (!DispatcherQueue.TryEnqueue(SyncPendingView)) _syncPendingView = false;
+    }
+
+    /// <summary>
+    /// Reapplies a pending zoom or scroll after layout settles: resizing the ScrollViewer (such as switching
+    /// between FullScreen and Overlapped) can silently drop an in-flight ChangeView or ignore its zoom change,
+    /// leaving the viewport scrolled to 0 while pages are realized at the pending offset.
+    /// </summary>
+    private void SyncPendingView()
+    {
+        _syncPendingView = false;
+        if (_document is null || XamlRoot is null || _scroller.ViewportWidth <= 0) return;
+        if (_presentationTarget is { } target)
+        {
+            var (zoom, v) = ResolvePresentationTarget(target);
+            if (IsAtView(0, v, zoom))
+            {
+                _presentationTarget = null;
+                return;
+            }
+            if (_presentationSyncRemaining-- <= 0)
+            {
+                _presentationTarget = null;
+                return;
+            }
+            ApplyPresentationTarget();
+            return;
+        }
+        if (_wheelTarget is not null) return;
+        if (_zoomMode != ZoomMode.Custom)
+        {
+            double targetZoom = _zoomMode == ZoomMode.FitWidth ? FitWidthZoom() : FitPageZoom();
+            if (Math.Abs(targetZoom - _scroller.ZoomFactor) >= 0.0005) ApplyZoomMode(force: true);
+            return;
+        }
+        if (_pendingZoom is not null || _pendingContentX is not null || _pendingContentY is not null)
+        {
+            double z = _pendingZoom ?? _scroller.ZoomFactor;
+            double h = _pendingContentX is { } px ? px * z : _scroller.HorizontalOffset;
+            double v = _pendingContentY is { } py ? py * z : _scroller.VerticalOffset;
+            if (!IsAtView(h, v, z))
+            {
+                ScrollTo(_pendingContentX is not null ? h : null, _pendingContentY is not null ? v : null, _pendingZoom, true);
+                UpdateRealization(true);
+            }
+        }
     }
 
     /// <summary>Called after the document was saved/reloaded or annotations changed on a page.</summary>
@@ -996,6 +1113,7 @@ public sealed partial class DocumentView : UserControl
 
     private void EnsurePageVisible(int index, Rect displayBounds)
     {
+        _presentationTarget = null;
         BeginJump();
         try
         {
@@ -1183,11 +1301,12 @@ public sealed partial class DocumentView : UserControl
     /// <summary>The height of the tallest page in row <paramref name="row"/>, in layout DIPs.</summary>
     private double RowHeight(int row) => _rows[row].Pages.Max(p => LayoutSize(p).Height);
 
-    private void ApplyZoomMode()
+    private void ApplyZoomMode(bool force = false)
     {
         if (_document is null || _zoomMode == ZoomMode.Custom || _scroller.ViewportWidth <= 0) return;
         double target = _zoomMode == ZoomMode.FitWidth ? FitWidthZoom() : FitPageZoom();
-        if (Math.Abs(target - Zoom) < 0.0005) return;
+        double current = force ? _scroller.ZoomFactor : Zoom;
+        if (Math.Abs(target - current) < 0.0005) return;
         // Keep the top of the current viewport stable.
         double cy = _pendingContentY ?? _scroller.VerticalOffset / _scroller.ZoomFactor;
         _pendingZoom = (float)target;
@@ -1197,11 +1316,26 @@ public sealed partial class DocumentView : UserControl
 
     private void OnViewportSizeChanged()
     {
+        if (_switchingPresentation) return;
         ReleaseHeld();
         StopMiddleScroll();
         StopAutoScroll();
         StopKeyScroll();
-        if (_zoomMode != ZoomMode.Custom) ApplyZoomMode();
+        if (_presentationTarget is not null)
+        {
+            _presentationSyncRemaining = 3;
+            QueuePendingViewSync();
+            return;
+        }
+        if (_zoomMode != ZoomMode.Custom)
+        {
+            ApplyZoomMode();
+            QueuePendingViewSync();
+        }
+        else if (_pendingZoom is not null || _pendingContentX is not null || _pendingContentY is not null)
+        {
+            QueuePendingViewSync();
+        }
         UpdateRealization(true);
     }
 
@@ -1214,21 +1348,30 @@ public sealed partial class DocumentView : UserControl
         // Whatever scrolls the view during a middle-button drag, the drag's next move goes on from there.
         if (_middleDrag) _middleDragRebase = true;
         float factor = _scroller.ZoomFactor;
-        bool sameZoom = Math.Abs((zoom ?? factor) - factor) < 1e-4;
+        double targetZoom = zoom ?? factor;
+        bool sameZoom = Math.Abs(targetZoom - factor) < 1e-4;
         bool sameH = h is null || Math.Abs(Math.Clamp(h.Value, 0, _scroller.ScrollableWidth) - _scroller.HorizontalOffset) < 0.5;
         bool sameV = v is null || Math.Abs(Math.Clamp(v.Value, 0, _scroller.ScrollableHeight) - _scroller.VerticalOffset) < 0.5;
+        bool hadPending = _pendingZoom is not null || _pendingContentX is not null || _pendingContentY is not null;
         if (sameZoom && sameH && sameV)
         {
             // Nothing changes, so no ViewChanged would arrive to clear the pending view.
             _pendingZoom = null;
             _pendingContentX = _pendingContentY = null;
+            if (!hadPending) return;
         }
         else
         {
-            if (h is { } x) _pendingContentX = x / (zoom ?? factor);
-            if (v is { } y) _pendingContentY = y / (zoom ?? factor);
+            if (zoom is not null) _pendingZoom = zoom;
+            if (h is { } x) _pendingContentX = x / targetZoom;
+            if (v is { } y) _pendingContentY = y / targetZoom;
         }
-        _scroller.ChangeView(h, v, zoom, disableAnimation);
+        bool ok = _scroller.ChangeView(h, v, zoom, disableAnimation);
+        if (!ok && !hadPending)
+        {
+            _pendingZoom = null;
+            _pendingContentX = _pendingContentY = null;
+        }
     }
 
     private void OnViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
@@ -1236,11 +1379,16 @@ public sealed partial class DocumentView : UserControl
         float zoom = _scroller.ZoomFactor;
         // The user zoomed with a gesture or Ctrl+wheel. Both animate, so check every step: by the
         // final view, _lastZoom has caught up.
-        if (_pendingZoom is null && Math.Abs(zoom - _lastZoom) > 0.0001) _zoomMode = ZoomMode.Custom;
+        if (_pendingZoom is null && _presentationTarget is null && Math.Abs(zoom - _lastZoom) > 0.0001) _zoomMode = ZoomMode.Custom;
         if (!e.IsIntermediate)
         {
             _pendingContentX = _pendingContentY = null;
             _pendingZoom = null;
+            if (_presentationTarget is { } target)
+            {
+                var (targetZoom, targetV) = ResolvePresentationTarget(target);
+                if (IsAtView(0, targetV, targetZoom)) _presentationTarget = null;
+            }
         }
         // Held pages wait where the jump went. Its scroll landing there is the one change of view they stay for.
         if (_held.Count > 0 && _jumpDepth == 0)
@@ -1263,7 +1411,7 @@ public sealed partial class DocumentView : UserControl
         // zoom the pages were drawn for draws what it brings into view as it goes, or that would stay blurry until it stops.
         bool scrolling = e.IsIntermediate && _pendingZoom is null && Math.Abs(zoom - _renderedZoom) <= 0.0001;
         UpdateRealization(_wheelTarget is null && !e.IsIntermediate, scrolling && _wheelTarget is null);
-        UpdateCurrentPage();
+        if (_presentationTarget is null) UpdateCurrentPage();
     }
 
     private void RefreshRendering() => UpdateRealization(true);
@@ -1797,6 +1945,7 @@ public sealed partial class DocumentView : UserControl
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        _presentationTarget = null;
         // Presses hit the pages under held ones, so those show first.
         ReleaseHeld();
         bool typing = _textEdit is not null;
@@ -2099,6 +2248,7 @@ public sealed partial class DocumentView : UserControl
 
     private bool StartMiddleScroll(Point origin, bool drag)
     {
+        _presentationTarget = null;
         bool vertical = _scroller.ScrollableHeight > 0, horizontal = _scroller.ScrollableWidth > 0;
         if (!vertical && !horizontal) return false;
         _middleScroll = true;
@@ -2421,6 +2571,7 @@ public sealed partial class DocumentView : UserControl
 
     private void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        _presentationTarget = null;
         if ((e.KeyModifiers & VirtualKeyModifiers.Control) == 0)
         {
             if (StopWheelZoom()) RefreshRendering();
@@ -2479,6 +2630,7 @@ public sealed partial class DocumentView : UserControl
 
     private void ScrollBy(double dx, double dy)
     {
+        _presentationTarget = null;
         // Both axes, so a scroll still under way on the other one keeps its target instead of
         // stopping where it has got to.
         var (x, y) = ScrollTarget();
@@ -2526,6 +2678,7 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Scrolls for an arrow key; once the key repeats, scrolls continuously until it's released.</summary>
     private void OnScrollKey(KeyRoutedEventArgs e, int dx, int dy)
     {
+        _presentationTarget = null;
         // At an edge a repeat steps instead, which turns the page in single page mode.
         if (!e.KeyStatus.WasKeyDown || !CanScroll(dx, dy))
         {
@@ -2680,6 +2833,7 @@ public sealed partial class DocumentView : UserControl
                 e.Handled = true;
                 break;
             case VirtualKey.Home or VirtualKey.End when !alt:
+                _presentationTarget = null;
                 BeginJump();
                 try
                 {
