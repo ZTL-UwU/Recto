@@ -2188,10 +2188,10 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            Viewer.SetPresentation(false);
+            SetFullscreen(false);
             // Uncovers the card's own background, which follows the theme.
             DocumentSurface.Background = null;
-            SetFullscreen(false);
+            Viewer.SetPresentation(false);
         }
     }
 
