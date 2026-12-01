@@ -81,6 +81,8 @@ public sealed partial class DocumentView : UserControl
     private Rect _lastVisible = Rect.Empty;
     /// <summary>Realizes the pages around the view once it has stopped jumping.</summary>
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _prefetchTimer;
+    /// <summary>Renders the pages in view at the zoom a pinch has stopped at, while the fingers are still down.</summary>
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _zoomRenderTimer;
 
     /// <summary>A page kept on screen at <see cref="Rect"/>, where it showed before the view jumped, until the pages it jumped to show.</summary>
     private readonly record struct HeldPage(PageView View, Rect Rect);
@@ -167,6 +169,9 @@ public sealed partial class DocumentView : UserControl
         _prefetchTimer = DispatcherQueue.CreateTimer();
         _prefetchTimer.Interval = TimeSpan.FromMilliseconds(100);
         _prefetchTimer.IsRepeating = false;
+        _zoomRenderTimer = DispatcherQueue.CreateTimer();
+        _zoomRenderTimer.Interval = TimeSpan.FromMilliseconds(ZoomRenderInterval);
+        _zoomRenderTimer.IsRepeating = false;
         _holdTimer = DispatcherQueue.CreateTimer();
         _holdTimer.Interval = TimeSpan.FromMilliseconds(HoldLimit);
         _holdTimer.IsRepeating = false;
@@ -224,6 +229,7 @@ public sealed partial class DocumentView : UserControl
             _xamlRoot = XamlRoot;
             _xamlRoot.Changed += OnXamlRootChanged;
             _prefetchTimer.Tick += OnPrefetchTimerTick;
+            _zoomRenderTimer.Tick += OnZoomRenderTimerTick;
             _holdTimer.Tick += OnHoldTimerTick;
             // Ctrl is watched across the whole window, as the keys may be going to anything in it.
             if (_xamlRoot.Content is UIElement content)
@@ -252,6 +258,8 @@ public sealed partial class DocumentView : UserControl
         _xamlRoot = null;
         _prefetchTimer.Stop();
         _prefetchTimer.Tick -= OnPrefetchTimerTick;
+        _zoomRenderTimer.Stop();
+        _zoomRenderTimer.Tick -= OnZoomRenderTimerTick;
         ReleaseHeld();
         _holdTimer.Tick -= OnHoldTimerTick;
         StopWheelZoom();
@@ -1388,7 +1396,7 @@ public sealed partial class DocumentView : UserControl
         bool trusted = true;
         _zoomingView = null;
         if (!e.IsIntermediate) _settledZoom = zoom;
-        else if (Math.Abs(zoom - _settledZoom) > 1e-4)
+        else if (_pendingZoom is null && _wheelTarget is null && Math.Abs(zoom - _settledZoom) > 1e-4)
         {
             _zoomingView = ViewFromTransform(zoom);
             trusted = _zoomingView is not null;
@@ -1427,8 +1435,39 @@ public sealed partial class DocumentView : UserControl
         // zoom the pages were drawn for draws what it brings into view as it goes, or that would stay blurry until it stops.
         bool scrolling = e.IsIntermediate && _pendingZoom is null && Math.Abs(zoom - _renderedZoom) <= 0.0001;
         if (!trusted) return;
-        UpdateRealization(_wheelTarget is null && !e.IsIntermediate, scrolling && _wheelTarget is null);
+        bool rescale = _zoomingView is not null ? ZoomRenderDue(zoom) : _wheelTarget is null && !e.IsIntermediate;
+        UpdateRealization(rescale, scrolling && _wheelTarget is null);
         if (_presentationTarget is null) UpdateCurrentPage();
+    }
+
+    // A pinch has no target to render for ahead, as the wheel zoom has, so the pages in view are rendered at the zoom it
+    // has got to whenever that's moved on far enough to look blurry, and once it stops, so they don't stay blurry until
+    // the fingers come off. Each render replaces the last; they're kept apart so PDFium isn't kept busy with them.
+    /// <summary>In milliseconds: the least time between renders during a pinch, and how long it stays put before it's rendered.</summary>
+    private const int ZoomRenderInterval = 100;
+    /// <summary>How far a pinch zooms from what the pages show, as a factor, before they're rendered again on the way.</summary>
+    private const double ZoomRenderStep = 1.1;
+    private long _lastZoomRender;
+
+    /// <summary>Whether to render the pages in view at <paramref name="zoom"/>, which a pinch has got to.</summary>
+    private bool ZoomRenderDue(double zoom)
+    {
+        double change = Math.Abs(Math.Log(zoom / _renderedZoom));
+        if (!(change > 0.02)) return false;
+        _zoomRenderTimer.Stop();
+        _zoomRenderTimer.Start();
+        long now = Environment.TickCount64;
+        if (change < Math.Log(ZoomRenderStep) || now - _lastZoomRender < ZoomRenderInterval) return false;
+        _lastZoomRender = now;
+        return true;
+    }
+
+    private void OnZoomRenderTimerTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        // Ended meanwhile, the pinch has rendered the pages where it ended.
+        if (_zoomingView is null) return;
+        _lastZoomRender = Environment.TickCount64;
+        UpdateRealization(true);
     }
 
     /// <summary>The content in view by where the scroller has put it, or null if that doesn't look right for <paramref name="zoom"/>.</summary>
@@ -1585,12 +1624,14 @@ public sealed partial class DocumentView : UserControl
             var local = isVisible ? new Rect(inter.X - rect.X, inter.Y - rect.Y, inter.Width, inter.Height) : Rect.Empty;
             var near = RectHelper.Intersect(rect, ahead);
             var localAhead = !near.IsEmpty && near.Width > 0 && near.Height > 0 ? new Rect(near.X - rect.X, near.Y - rect.Y, near.Width, near.Height) : Rect.Empty;
-            if (allowRescale || !HasBitmap(view) || (scrolling && view.NeedsScrollRender(pixelScale, _inverted))) view.Render(pixelScale, local, localAhead, _inverted, isVisible);
+            // Mid pinch, the pages around the view would be rendered again for every step; they wait for the end.
+            bool rescale = allowRescale && (_zoomingView is null || isVisible);
+            if (rescale || !HasBitmap(view) || (scrolling && view.NeedsScrollRender(pixelScale, _inverted))) view.Render(pixelScale, local, localAhead, _inverted, isVisible);
             // A page drawn while off screen queued its text behind the pages around it; now it's in view, that can't wait.
             if (isVisible && !_texts.ContainsKey(index) && HasBitmap(view)) EnsureText(index);
         }
         // Mid zoom the scroller isn't where the pages were rendered for; they're snapped once it gets there.
-        if (allowRescale && _wheelTarget is null) SnapPages();
+        if (allowRescale && _wheelTarget is null && _zoomingView is null) SnapPages();
         if (_jumpDepth > 0) return;
         if (_held.Count > 0 && HoldPagesShown()) ReleaseHeld();
         if (_discardLinkAhead)
