@@ -32,6 +32,7 @@ internal static class Languages
     public static void Initialize()
     {
         StartupChoice = Normalize(AppState.Preferences.Language);
+        StartupTrace.Mark("lang.prefs-loaded");
         try
         {
             // Always set, since "" is what clears an override an earlier run left.
@@ -40,6 +41,7 @@ internal static class Languages
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or ArgumentException)
         {
         }
+        StartupTrace.Mark("lang.override-set");
         // Numbers and dates follow the chosen language too; following Windows keeps its regional format. Set for
         // new threads as well, so that text made in the background, such as print and PDF errors, matches.
         if (StartupChoice.Length > 0)

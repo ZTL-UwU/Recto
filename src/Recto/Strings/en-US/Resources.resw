@@ -1442,4 +1442,16 @@
   <data name="PdfTextLayoutFailed" xml:space="preserve">
     <value>The text could not be laid out.</value>
   </data>
+  <data name="CaptionMinimize" xml:space="preserve">
+    <value>Minimize</value>
+  </data>
+  <data name="CaptionMaximize" xml:space="preserve">
+    <value>Maximize</value>
+  </data>
+  <data name="CaptionRestore" xml:space="preserve">
+    <value>Restore Down</value>
+  </data>
+  <data name="CaptionClose" xml:space="preserve">
+    <value>Close</value>
+  </data>
 </root>

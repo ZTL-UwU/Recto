@@ -82,8 +82,10 @@ internal static class PdfWorker
 
     private static unsafe void Loop()
     {
+        StartupTrace.Mark("worker.init-start");
         var config = new FPDF_LIBRARY_CONFIG { Version = 2 };
         Native.FPDF_InitLibraryWithConfig(&config);
+        StartupTrace.Mark("worker.init-end");
 
         while (true)
         {

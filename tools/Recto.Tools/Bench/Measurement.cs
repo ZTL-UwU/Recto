@@ -26,6 +26,8 @@ internal sealed class Measurement
     public double? PeakMemoryMB { get; set; }
 
     public string? Error { get; set; }
+    public long LaunchQpc { get; set; }
+    public int Pid { get; set; }
 
     public HashSet<int> Pids { get; set; } = [];
 
@@ -50,6 +52,8 @@ internal sealed class Measurement
             using var process = Process.Start(new ProcessStartInfo(viewer.Exe, viewer.Arguments(file)) { UseShellExecute = true })
                 ?? throw new InvalidOperationException("no process started");
             pid = process.Id;
+            result.LaunchQpc = launched;
+            result.Pid = pid;
         }
         catch (Exception e)
         {
@@ -58,6 +62,7 @@ internal sealed class Measurement
         }
         double Elapsed() => Stopwatch.GetElapsedTime(launched).TotalMilliseconds;
 
+        WindowCapture.FrameLog.Clear();
         var tree = new ProcessTree(pid, launchTime, viewer.Images);
         var memory = new MemorySampler();
         var captures = new Dictionary<IntPtr, WindowCapture?>();
@@ -101,6 +106,11 @@ internal sealed class Measurement
             foreach (var capture in captures.Values) capture?.Dispose();
         }
 
+        if (Environment.GetEnvironmentVariable("RECTO_BENCH_FRAMES") is { } frameDir)
+        {
+            Directory.CreateDirectory(frameDir);
+            File.WriteAllLines(Path.Combine(frameDir, pid + ".txt"), WindowCapture.FrameLog);
+        }
         if (hit is not null)
         {
             result.PageMs = hit.MatchTime;

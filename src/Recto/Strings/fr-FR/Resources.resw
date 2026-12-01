@@ -1442,4 +1442,16 @@
   <data name="PdfTextLayoutFailed" xml:space="preserve">
     <value>Le texte n’a pas pu être mis en page.</value>
   </data>
+  <data name="CaptionMinimize" xml:space="preserve">
+    <value>Réduire</value>
+  </data>
+  <data name="CaptionMaximize" xml:space="preserve">
+    <value>Agrandir</value>
+  </data>
+  <data name="CaptionRestore" xml:space="preserve">
+    <value>Niveau inférieur</value>
+  </data>
+  <data name="CaptionClose" xml:space="preserve">
+    <value>Fermer</value>
+  </data>
 </root>

@@ -339,11 +339,16 @@ public sealed partial class DocumentView : UserControl
         // Pages are realized once the zoom mode has set the zoom: at the zoom the last document had, the first page
         // would be rendered for nothing, holding up the one that's shown.
         Relayout(realize: false);
+        StartupTrace.Mark("setdoc.relayout");
         UpdateLayout();
+        StartupTrace.Mark("setdoc.updatelayout");
         if (_zoomMode == ZoomMode.Custom) SetZoom(restore?.Zoom ?? 1, keepMode: true);
         else ApplyZoomMode();
+        StartupTrace.Mark("setdoc.zoom");
         ShowPage(page);
+        StartupTrace.Mark("setdoc.showpage");
         UpdateRealization(true);
+        StartupTrace.Mark("setdoc.realized");
         // Rendered ahead for a page that isn't in view after all.
         document.DiscardRenderAhead();
     }

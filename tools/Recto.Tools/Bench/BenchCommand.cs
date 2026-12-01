@@ -164,7 +164,7 @@ internal static class BenchCommand
     {
         var runs = viewers.SelectMany(v => documents.Select(d => (v.Name, d.Id))).ToDictionary(k => k, _ => new List<Measurement>());
         string csv = Path.Combine(outDir, "runs.csv");
-        File.WriteAllText(csv, "App,Document,Run,WindowMs,PageMs,DetectedMs,MemoryMB,PeakMemoryMB,WorkingSetMB,CommitMB,Processes,Error\n");
+        File.WriteAllText(csv, "App,Document,Run,WindowMs,PageMs,DetectedMs,MemoryMB,PeakMemoryMB,WorkingSetMB,CommitMB,Processes,Error,LaunchQpc,Pid\n");
         int width = viewers.Max(v => v.Name.Length);
         bool warnedLocked = false;
 
@@ -215,7 +215,7 @@ internal static class BenchCommand
                             runs[(viewer.Name, document.Id)].Add(result);
                             File.AppendAllText(csv, string.Join(',', viewer.Name, document.Id, run, R(result.WindowMs), R(result.PageMs),
                                 R(result.DetectedMs), R(result.MemoryMB), R(result.PeakMemoryMB), R(result.WorkingSetMB), R(result.CommitMB),
-                                result.Processes, result.Error is null ? "" : $"\"{result.Error}\"") + "\n");
+                                result.Processes, result.Error is null ? "" : $"\"{result.Error}\"", result.LaunchQpc, result.Pid) + "\n");
                         }
                         Thread.Sleep(TimeSpan.FromSeconds(settings.CooldownSeconds));
                     }

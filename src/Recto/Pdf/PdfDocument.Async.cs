@@ -9,8 +9,10 @@ public sealed partial class PdfDocument
     {
         return Task.Run(async () =>
         {
+            StartupTrace.Mark("open.read-start");
             var (buffer, size) = ReadFile(path);
-            return await PdfWorker.Run(() => Load(path, buffer, size, password), WorkPriority.Visible).ConfigureAwait(false);
+            StartupTrace.Mark("open.read-end");
+            return await PdfWorker.Run(() => { StartupTrace.Mark("open.load-start"); var d = Load(path, buffer, size, password); StartupTrace.Mark("open.load-end"); return d; }, WorkPriority.Visible).ConfigureAwait(false);
         });
     }
 

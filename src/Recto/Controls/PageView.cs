@@ -529,6 +529,7 @@ internal sealed partial class PageView : Canvas
         // is ready, as it wouldn't map 1:1 onto the screen.
         var ahead = _leftOut is null ? _document.TakeRenderAhead(PageIndex, PageRotation, inverted) : null;
         bool useAhead = ahead is not null && ahead.Region.Width == region.Width && ahead.Region.Height == region.Height;
+        if (PageIndex == 0) StartupTrace.Mark($"page0.renderbase ahead={(ahead is null ? "none" : ahead.Region.Width + "x" + ahead.Region.Height)} want={region.Width}x{region.Height} use={useAhead}");
         if (ahead is not null && !useAhead) ShowRenderAhead(ahead, version, cts.Token);        try
         {
             using var buffer = await (useAhead ? AwaitRenderAhead(ahead!, cts.Token) : _document.RenderAsync(PageIndex, scale, PageRotation, region, inverted,
@@ -539,8 +540,10 @@ internal sealed partial class PageView : Canvas
                 if (_baseCts == cts && !_tiled) ClearTiles();
                 return;
             }
+            if (PageIndex == 0) StartupTrace.Mark("page0.buffer");
             Rendered?.Invoke(this, EventArgs.Empty);
             var source = await ToSourceAsync(buffer);
+            if (PageIndex == 0) StartupTrace.Mark("page0.source");
             if (cts.IsCancellationRequested || version != _version)
             {
                 source.Dispose();
@@ -879,7 +882,9 @@ internal sealed partial class PageView : Canvas
             // The source keeps the bitmap and copies it to the GPU again whenever it loses its copy there,
             // such as after the image leaves the tree or the device is lost, so the bitmap stays open until
             // the source is disposed, which closes it. Closing it before then crashes the next copy.
+            StartupTrace.Mark("tosource.copied");
             await source.SetBitmapAsync(bitmap);
+            StartupTrace.Mark("tosource.setbitmap");
             return source;
         }
         catch

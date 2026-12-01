@@ -113,13 +113,60 @@ public sealed partial class MainWindow : Window
     private bool _reloadPending;
     /// <summary>Automatic reloads put off because another app still had the file open, likely still writing it.</summary>
     private int _reloadRetries;
+    /// <summary>Experiment: the title bar drawn without <see cref="AppWindowTitleBar"/> (RECTO_EXP=chrome).</summary>
+    private CustomChrome? _chrome;
 
     public MainWindow()
     {
+        StartupTrace.Mark("window.ctor");
+        if (Environment.GetEnvironmentVariable("RECTO_EXP") == "extendfirst")
+        {
+            AppWindow.TitleBar.ExtendsContentIntoTitleBar = true;
+            StartupTrace.Mark("window.extendfirst");
+        }
         InitializeComponent();
-        ExtendsContentIntoTitleBar = true;
-        SetTitleBar(AppTitleBar);
+        StartupTrace.Mark("window.initcomponent-done");
+        StartupTrace.Probe("before-extends");
+        string exp = Environment.GetEnvironmentVariable("RECTO_EXP") ?? "";
+        if (exp == "aw")
+        {
+            AppWindow.TitleBar.ExtendsContentIntoTitleBar = true;
+            StartupTrace.Mark("window.aw-extends");
+            StartupTrace.Probe("after-aw-extends");
+        }
+        if (exp == "prewait")
+        {
+            TitleBarPrewarm.Join();
+            StartupTrace.Mark("window.prewarm-joined");
+        }
+        if (exp == "notitle")
+        {
+            if (AppWindow.Presenter is OverlappedPresenter p) p.SetBorderAndTitleBar(true, false);
+            StartupTrace.Mark("window.notitle");
+        }
+        if (exp == "framechange")
+        {
+            TitleBarPrewarm.FrameChange(Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id));
+            StartupTrace.Mark("window.framechange");
+        }
+        void Extend()
+        {
+            if (CustomChrome.On)
+            {
+                _chrome = new CustomChrome(this, AppTitleBar, Root);
+                StartupTrace.Mark("window.extends");
+                return;
+            }
+            if (exp is not ("noextend" or "notitle" or "framechange")) ExtendsContentIntoTitleBar = true;
+            StartupTrace.Mark("window.extends");
+            StartupTrace.Probe("after-extends");
+            if (exp is not ("noextend" or "notitle" or "framechange")) SetTitleBar(AppTitleBar);
+        }
+        if (exp != "late") Extend();
+        StartupTrace.Mark("window.settitlebar");
         SystemBackdrop = new MicaBackdrop();
+        StartupTrace.Mark("window.mica");
+        StartupTrace.Probe("after-mica");
         Title = "Recto";
         // 50%, 100%… as the language writes percentages ("100 %" in French).
         foreach (var item in ZoomMenu.Items.OfType<MenuFlyoutItem>())
@@ -128,17 +175,24 @@ public sealed partial class MainWindow : Window
         }
 
         string icon = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
+        StartupTrace.Mark("window.zoomtext");
         if (File.Exists(icon)) AppWindow.SetIcon(icon);
+        StartupTrace.Mark("window.icon");
 
         var prefs = AppState.Preferences;
-        double scale = GetDpiScale();
-        AppWindow.Resize(new SizeInt32((int)(Math.Max(640, prefs.WindowWidth) * scale), (int)(Math.Max(480, prefs.WindowHeight) * scale)));
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        void Place()
         {
-            presenter.PreferredMinimumWidth = (int)(560 * scale);
-            presenter.PreferredMinimumHeight = (int)(420 * scale);
-            if (prefs.WindowMaximized) presenter.Maximize();
+            double scale = GetDpiScale();
+            AppWindow.Resize(new SizeInt32((int)(Math.Max(640, prefs.WindowWidth) * scale), (int)(Math.Max(480, prefs.WindowHeight) * scale)));
+            if (AppWindow.Presenter is OverlappedPresenter presenter)
+            {
+                presenter.PreferredMinimumWidth = (int)(560 * scale);
+                presenter.PreferredMinimumHeight = (int)(420 * scale);
+                if (prefs.WindowMaximized) presenter.Maximize();
+            }
         }
+        if (exp != "late") Place();
+        StartupTrace.Mark("window.resized");
         AppWindow.Closing += OnAppWindowClosing;
         Closed += OnWindowClosed;
         Activated += OnActivated;
@@ -191,13 +245,20 @@ public sealed partial class MainWindow : Window
         Viewer.FirstPageShown += (_, _) => OnFirstPageShown();
         SetupAnnotateBar();
 
+        int frames = 0, layouts = 0;
+        if (StartupTrace.On) Root.LayoutUpdated += (_, _) => { if (layouts++ < 40) StartupTrace.Mark("layout " + layouts); };
+        if (StartupTrace.On) CompositionTarget.Rendering += (_, _) => { if (frames++ < 40) StartupTrace.Mark("frame " + frames); };
+        Activated += (_, e) => StartupTrace.Mark("activated " + e.WindowActivationState);
         Root.Loaded += (_, _) =>
         {
+            StartupTrace.Mark("root.loaded");
+            StartupTrace.Probe("loaded");
             // The first frame comes right after; what waits for it carries on once it's drawn.
             void OnRendering(object? sender, object e)
             {
                 CompositionTarget.Rendering -= OnRendering;
-                DispatcherQueue.TryEnqueue(() => _firstFrame.TrySetResult());
+                StartupTrace.Mark("firstframe.rendering");
+                DispatcherQueue.TryEnqueue(() => { StartupTrace.Mark("firstframe.set"); _firstFrame.TrySetResult(); });
             }
             CompositionTarget.Rendering += OnRendering;
             _loaded.TrySetResult();
@@ -209,7 +270,9 @@ public sealed partial class MainWindow : Window
         SearchResultList.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => _searchResultAtTop = false), true);
         SearchResultList.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => _searchResultAtTop = false), true);
         SearchResultList.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => _searchResultAtTop = false), true);
+        StartupTrace.Mark("window.handlers");
         SetupAccelerators();
+        StartupTrace.Mark("window.accelerators");
         // AppState is static: unsubscribed in OnWindowClosed, or it would keep every closed window alive.
         _recentChanged = (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
@@ -222,8 +285,17 @@ public sealed partial class MainWindow : Window
         Dialogs.QueueChanged += _dialogQueueChanged;
         // The recent documents are listed once the window has loaded, if it shows the start page then: most windows
         // open a document straight away.
+        if (exp == "late")
+        {
+            StartupTrace.Mark("window.late-start");
+            Extend();
+            StartupTrace.Mark("window.late-extended");
+            Place();
+            StartupTrace.Mark("window.late-done");
+        }
         UpdateChrome();
         ApplyTheme();
+        StartupTrace.Mark("window.ctor-end");
     }
 
     /// <summary>Applies the theme chosen in Settings.</summary>
@@ -236,6 +308,11 @@ public sealed partial class MainWindow : Window
             AppTheme.Dark => ElementTheme.Dark,
             _ => ElementTheme.Default,
         };
+        if (_chrome is not null)
+        {
+            _chrome.UpdateTheme();
+            return;
+        }
         // The caption buttons are drawn by the system, outside the XAML content.
         AppWindow.TitleBar.PreferredTheme = theme switch
         {
@@ -283,7 +360,9 @@ public sealed partial class MainWindow : Window
             // A new window stays blank for a while after its first frame, which is when Windows sets up showing it. The
             // document waits for that frame, so that this happens while it's laid out and its page drawn, not after.
             // Not for long, in case it doesn't draw (it may have started minimized).
+            StartupTrace.Mark("open.awaited-loaded");
             await Task.WhenAny(_firstFrame.Task, Task.Delay(100));
+            StartupTrace.Mark("open.awaited-firstframe");
             if (!File.Exists(path))
             {
                 ShowMessage(Strings.Get("FileNotFoundTitle"), Strings.Format("FileNotFoundMessage", Path.GetFileName(path)), InfoBarSeverity.Warning);
@@ -303,7 +382,9 @@ public sealed partial class MainWindow : Window
             LoadingRing.IsActive = true;
             try
             {
+                StartupTrace.Mark("open.load-await");
                 loaded = await LoadAsync(path, null);
+                StartupTrace.Mark("open.loaded");
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
             {
@@ -327,7 +408,9 @@ public sealed partial class MainWindow : Window
             }
             if (!show) return;
             _openShown = request;
+            StartupTrace.Mark("show.start");
             ShowDocument(document, loaded.Password);
+            StartupTrace.Mark("show.end");
         }
         finally
         {
@@ -439,13 +522,17 @@ public sealed partial class MainWindow : Window
         _settingsOpen = false;
         StopReloading();
         ShowCurrentView();
+        StartupTrace.Mark("show.currentview");
         // Size the sidebar for this document's thumbnails before the viewer lays out, so its
         // viewport (and the fit-width zoom the first pages render at) doesn't change afterwards.
         _thumbnailRotation = existing?.Rotation ?? 0;
         SetSidebarOpen(AppState.Preferences.SidebarOpen, persist: false);
+        StartupTrace.Mark("show.pre-layout");
         Root.UpdateLayout();
+        StartupTrace.Mark("show.layout-done");
 
         Viewer.SetDocument(document, existing);
+        StartupTrace.Mark("show.setdocument-done");
         // Before the previous document goes, if its sidebar wasn't filled yet.
         SavePendingThumbnail();
         if (previous is not null) ReleaseDocument(previous);
@@ -469,11 +556,15 @@ public sealed partial class MainWindow : Window
 
     private void OnFirstPageShown()
     {
+        StartupTrace.Mark("firstpage.shown");
         // Once the frame with the page in it has been drawn.
         void OnRendering(object? sender, object e)
         {
             CompositionTarget.Rendering -= OnRendering;
+            StartupTrace.Mark("firstpage.rendering");
+            StackSampler.Stop();
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, FillSidebar);
+            if (StartupTrace.On) _ = Task.Delay(1500).ContinueWith(_ => StartupTrace.Flush());
         }
         CompositionTarget.Rendering += OnRendering;
     }
@@ -2156,8 +2247,12 @@ public sealed partial class MainWindow : Window
         _fullscreen = value;
         // An extended title bar keeps the content 1px below the top for the resize border, which would show
         // as a light line along the top of the screen.
-        ExtendsContentIntoTitleBar = !value;
-        if (!value) SetTitleBar(AppTitleBar);
+        if (_chrome is not null) _chrome.SetHidden(value);
+        else
+        {
+            ExtendsContentIntoTitleBar = !value;
+            if (!value) SetTitleBar(AppTitleBar);
+        }
         AppWindow.SetPresenter(value ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
         AppTitleBar.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
         if (value)

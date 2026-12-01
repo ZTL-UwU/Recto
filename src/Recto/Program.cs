@@ -30,6 +30,7 @@ public static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        StartupTrace.Mark("main");
         // A restart waits for the old process to let go of the single-instance lock, or it would hand it the files.
         if (args.FirstOrDefault(a => a.StartsWith(RestartAfter, StringComparison.Ordinal)) is { } restart
             && int.TryParse(restart.AsSpan(RestartAfter.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int pid))
@@ -39,12 +40,17 @@ public static class Program
         }
         StartupFiles = args.Where(a => !a.StartsWith('-')).Select(ToFullPath).OfType<string>().Where(File.Exists).ToList();
         IsPrimary = SingleInstance.TryBecomePrimary();
+        StartupTrace.Mark("primary");
         // Hand the files to the running instance. If it doesn't answer (it may be closing), carry on alone. And if
         // it's the old process, still sending a print job, carry on alone too: it would show them in the old language.
         if (!IsPrimary && RestartedFrom is null && SingleInstance.TryForward(StartupFiles)) return;
         Languages.Initialize();
+        StartupTrace.Mark("languages");
         // Opening the first file doesn't need a window, so it's done while XAML starts.
         if (StartupFiles.Count > 0) _preopened = (StartupFiles[0], PreopenAsync(StartupFiles[0]));
+        StartupTrace.Mark("xamlmain");
+        StackSampler.Start();
+        if (Environment.GetEnvironmentVariable("RECTO_EXP") is "prewarm" or "prewait") TitleBarPrewarm.Start();
         XamlGeneratedProgram.XamlGeneratedMain();
     }
 
@@ -57,7 +63,9 @@ public static class Program
     private static async Task<PdfDocument> PreopenAsync(string path)
     {
         var document = await PdfDocument.OpenAsync(path).ConfigureAwait(false);
+        StartupTrace.Mark("preopen.opened");
         Controls.StartupRender.Start(document);
+        StartupTrace.Mark("preopen.renderahead-queued");
         return document;
     }
 

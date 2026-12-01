@@ -330,7 +330,9 @@ public sealed unsafe partial class PdfDocument : IDisposable
         return PdfWorker.Run<PixelBuffer?>(() =>
         {
             if (_disposed || region.Width <= 0 || region.Height <= 0 || (long)region.Width * region.Height > MaxRenderPixels) return null;
+            StartupTrace.Mark("render.start");
             IntPtr page = GetPage(index);
+            StartupTrace.Mark("render.page-loaded");
             var size = PageSizes[index];
             // PDFium places the whole page, rotated clockwise by quarter turns, at its pixel size;
             // offsetting it by the region origin leaves just the region in the bitmap. Mapping the
@@ -353,6 +355,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
                     try
                     {
                         RenderOnto(bitmap, p, region.Width, region.Height, page, -region.X, -region.Y, sizeX, sizeY, quarter, flags, token);
+                        StartupTrace.Mark($"render.end {region.Width}x{region.Height}");
                     }
                     finally
                     {

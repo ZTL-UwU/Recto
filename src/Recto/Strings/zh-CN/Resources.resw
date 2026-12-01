@@ -1443,4 +1443,16 @@
   <data name="PdfTextLayoutFailed" xml:space="preserve">
     <value>无法排版文本。</value>
   </data>
+  <data name="CaptionMinimize" xml:space="preserve">
+    <value>最小化</value>
+  </data>
+  <data name="CaptionMaximize" xml:space="preserve">
+    <value>最大化</value>
+  </data>
+  <data name="CaptionRestore" xml:space="preserve">
+    <value>向下还原</value>
+  </data>
+  <data name="CaptionClose" xml:space="preserve">
+    <value>关闭</value>
+  </data>
 </root>

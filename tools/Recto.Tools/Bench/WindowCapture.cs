@@ -72,6 +72,7 @@ internal sealed class WindowCapture : IDisposable
     private readonly Lock _lock = new();
     private SizeInt32 _size;
     private SoftwareBitmap? _match;
+    public static readonly System.Collections.Concurrent.ConcurrentQueue<string> FrameLog = new();
 
     /// <summary>Launch to the composition of the first frame showing the marker, in ms.</summary>
     public double? MatchTime { get; private set; }
@@ -131,7 +132,9 @@ internal sealed class WindowCapture : IDisposable
 
             var bitmap = SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface).AsTask().GetAwaiter().GetResult();
             int width = Math.Min(content.Width, bitmap.PixelWidth), height = Math.Min(content.Height, bitmap.PixelHeight);
-            if (HasMarker(bitmap, width, height))
+            bool hit = HasMarker(bitmap, width, height);
+            FrameLog.Enqueue($"{(frame.SystemRelativeTime.Ticks - _launched * (double)TimeSpan.TicksPerSecond / Stopwatch.Frequency) / TimeSpan.TicksPerMillisecond:F1} {(hit ? 1 : 0)} {content.Width}x{content.Height} arrived={Stopwatch.GetElapsedTime(_launched).TotalMilliseconds:F1}");
+            if (hit)
             {
                 // SystemRelativeTime is on the QueryPerformanceCounter clock, as Stopwatch is.
                 double launched = _launched * (double)TimeSpan.TicksPerSecond / Stopwatch.Frequency;

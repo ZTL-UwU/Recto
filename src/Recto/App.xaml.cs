@@ -16,7 +16,9 @@ public partial class App : Application
 
     public App()
     {
+        StartupTrace.Mark("app.ctor");
         InitializeComponent();
+        StartupTrace.Mark("app.init-done");
         UnhandledException += (_, e) =>
         {
             LogError(e.Exception);
@@ -29,6 +31,7 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        StartupTrace.Mark("app.onlaunched");
         var dispatcher = DispatcherQueue.GetForCurrentThread();
         if (Program.IsPrimary)
         {
@@ -45,6 +48,7 @@ public partial class App : Application
                 if (Program.WaitForExit(pid, Timeout.InfiniteTimeSpan) && SingleInstance.TryBecomePrimary()) Listen(dispatcher);
             });
         }
+        StartupTrace.Mark("app.listening");
         OpenFiles(Program.StartupFiles, adoptAttachments: Program.IsRestart);
     }
 
@@ -89,9 +93,12 @@ public partial class App : Application
         foreach (var path in files)
         {
             var window = OpenWindows.FirstOrDefault(w => w.IsShowing(path) || w.IsOpening(path)) ?? OpenWindows.FirstOrDefault(w => w.IsIdle) ?? new MainWindow();
+            StartupTrace.Mark("window.created");
             if (adoptAttachments && AttachmentFiles.Contains(path) && Path.GetDirectoryName(path) is { } dir) window.AdoptAttachmentFolder(dir);
             window.BringToFront();
+            StartupTrace.Mark("window.activated");
             _ = window.OpenAsync(path);
+            StartupTrace.Mark("openasync.returned");
         }
     }
 
