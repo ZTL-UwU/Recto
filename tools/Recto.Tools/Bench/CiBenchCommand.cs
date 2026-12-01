@@ -68,7 +68,11 @@ internal static class CiBenchCommand
         double? BaseBytesRead,
         double? HeadBytesRead,
         double? BaseColdMs,
-        double? HeadColdMs);
+        double? HeadColdMs,
+        int BaseFailed,
+        int HeadFailed,
+        string? BaseError,
+        string? HeadError);
 
     private sealed record ViewerDocComparison(
         string Document,
@@ -88,7 +92,9 @@ internal static class CiBenchCommand
         double? BasePeakMemoryMB,
         double? HeadPeakMemoryMB,
         double? BaseCommitMB,
-        double? HeadCommitMB);
+        double? HeadCommitMB,
+        string? BaseError,
+        string? HeadError);
 
     private sealed record ViewerComparison(
         int Runs,
@@ -160,6 +166,12 @@ internal static class CiBenchCommand
             if (!Directory.Exists(folder)) throw new ToolException($"Can't find the documents folder {folder}.");
             foreach (string pdf in Directory.EnumerateFiles(folder, "*.pdf").Order(StringComparer.OrdinalIgnoreCase))
             {
+                // Workload samples only carry the file name, and the other phases key documents by Id.
+                string fileName = Path.GetFileName(pdf);
+                string id = Path.GetFileNameWithoutExtension(pdf);
+                if (documents.Any(d => string.Equals(Path.GetFileName(d.Path), fileName, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase)))
+                    throw new ToolException($"{pdf} has the same name as another benchmark document; rename it.");
                 docPaths.Add(pdf);
                 documents.Add(new BenchDocument(Path.GetFileNameWithoutExtension(pdf), Path.GetFileName(pdf), 0, pdf));
             }
@@ -252,6 +264,33 @@ internal static class CiBenchCommand
         Console.WriteLine(markdown);
         Console.WriteLine($"Results: {jsonPath}");
         Console.WriteLine($"Summary: {summaryPath}");
+
+        // Results are written first, so the summary still gets posted; the check then goes red.
+        if (HeadFailures(results) is { Count: > 0 } failures)
+            throw new ToolException("The head build failed where the base build didn't:\n  " + string.Join("\n  ", failures));
+    }
+
+    /// <summary>Viewer and thumbnail failures on head beyond base's: likely regressions rather than runner noise.</summary>
+    private static List<string> HeadFailures(CiBenchResults results)
+    {
+        var list = new List<string>();
+        if (results.Viewer is { } viewer)
+        {
+            if (viewer.HeadError is not null && viewer.BaseError is null)
+                list.Add($"Viewer: {viewer.HeadError}");
+            foreach (var d in viewer.Documents)
+            {
+                int headFailed = d.HeadRuns - d.HeadSucceeded, baseFailed = d.BaseRuns - d.BaseSucceeded;
+                if (viewer.HeadError is null && headFailed > baseFailed)
+                    list.Add($"Viewer `{d.Document}`: {headFailed} of {d.HeadRuns} runs failed ({d.HeadError})");
+            }
+        }
+        foreach (var t in results.Thumbnails ?? [])
+        {
+            if (t.HeadFailed > t.BaseFailed)
+                list.Add($"Thumbnail `{t.Document}`: {t.HeadFailed} runs failed ({t.HeadError})");
+        }
+        return list;
     }
 
     private static string ResolveExe(string path, string defaultExeName)
@@ -322,8 +361,8 @@ internal static class CiBenchCommand
                         string side = host.Handler.Name;
                         var result = host.Render(doc.Path, size, png: null, timeout);
                         if (result.Error is not null)
-                            throw new ToolException($"Thumbnail handler ({side}) failed on {doc.Id} ({label}): {result.Error}");
-                        if (result.Cold && result.Ms is { } coldMs) cold[side].Add(coldMs);
+                            Console.WriteLine($"  thumbnail {side,-4}  {doc.Id,-6}  {label,-9}  {result.Error}");
+                        else if (result.Cold && result.Ms is { } coldMs) cold[side].Add(coldMs);
                         if (run > 0)
                         {
                             if (side == "base") recorded[doc.Id].Base.Add(result);
@@ -363,7 +402,11 @@ internal static class CiBenchCommand
                 BaseBytesRead: Summary.Median(recorded[doc.Id].Base.Where(r => r.Error is null).Select(r => (double?)r.BytesRead)),
                 HeadBytesRead: Summary.Median(recorded[doc.Id].Head.Where(r => r.Error is null).Select(r => (double?)r.BytesRead)),
                 BaseColdMs: baseCold,
-                HeadColdMs: headCold);
+                HeadColdMs: headCold,
+                BaseFailed: b.Runs - b.Succeeded,
+                HeadFailed: h.Runs - h.Succeeded,
+                BaseError: recorded[doc.Id].Base.FirstOrDefault(r => r.Error is not null)?.Error,
+                HeadError: recorded[doc.Id].Head.FirstOrDefault(r => r.Error is not null)?.Error);
         }).ToList();
     }
 
@@ -383,6 +426,7 @@ internal static class CiBenchCommand
         };
         var recorded = documents.ToDictionary(d => d.Id, _ => (Base: new List<ViewerProbeRun>(), Head: new List<ViewerProbeRun>()));
         var skipError = new Dictionary<string, string?> { ["base"] = null, ["head"] = null };
+        var attempts = new Dictionary<string, (int Succeeded, int Failed)> { ["base"] = (0, 0), ["head"] = (0, 0) };
 
         Native.timeBeginPeriod(1);
         try
@@ -399,18 +443,24 @@ internal static class CiBenchCommand
                         if (skipError[side.Key] is not null) continue;
 
                         var result = RunViewerProbe(side.Exe, side.DataDir, scratchRoot, doc.Path, settleSeconds, timeoutSeconds, timeOnly: run <= 0);
+                        var (succeeded, failed) = attempts[side.Key];
                         if (result.Error is not null)
                         {
                             Console.WriteLine($"  viewer {side.Key,-4}  {doc.Id,-6}  {label,-9}  {result.Error}");
-                            // If a build doesn't support RECTO_BENCH_OUT (e.g. older base) or WinUI can't initialize,
-                            // skip further viewer runs for that side rather than timing out repeatedly.
-                            if (run <= 0) skipError[side.Key] = result.Error;
+                            failed++;
+                            // A build without RECTO_BENCH_OUT (e.g. an older base), or where WinUI can't initialize,
+                            // never succeeds: stop it after two launches rather than timing out on every run. A side
+                            // that has succeeded before keeps going, so one slow launch doesn't drop it.
+                            if (succeeded == 0 && failed >= 2)
+                                skipError[side.Key] = $"stopped after {failed} failed launches: {result.Error}";
                         }
                         else
                         {
+                            succeeded++;
                             string mem = result.MemoryMB is null ? "" : $"   mem {result.MemoryMB,5:N0} MB   peak {result.PeakMemoryMB,5:N0} MB";
                             Console.WriteLine($"  viewer {side.Key,-4}  {doc.Id,-6}  {label,-9}  main {result.MainMs,5:N0} ms   window {result.WindowMs,5:N0} ms   page {result.PageMs,5:N0} ms{mem}");
                         }
+                        attempts[side.Key] = (succeeded, failed);
 
                         if (run > 0)
                         {
@@ -452,7 +502,9 @@ internal static class CiBenchCommand
                 BasePeakMemoryMB: Summary.Median(bOk.Select(r => r.PeakMemoryMB)),
                 HeadPeakMemoryMB: Summary.Median(hOk.Select(r => r.PeakMemoryMB)),
                 BaseCommitMB: Summary.Median(bOk.Select(r => r.CommitMB)),
-                HeadCommitMB: Summary.Median(hOk.Select(r => r.CommitMB)));
+                HeadCommitMB: Summary.Median(hOk.Select(r => r.CommitMB)),
+                BaseError: bAll.FirstOrDefault(r => r.Error is not null)?.Error,
+                HeadError: hAll.FirstOrDefault(r => r.Error is not null)?.Error);
         }).ToList();
 
         return new ViewerComparison(runs, settleSeconds, skipError["base"], skipError["head"], docComparisons);
@@ -507,18 +559,21 @@ internal static class CiBenchCommand
                     lastMem = now;
                 }
 
+                // Checked before the probe file, so a probe written just before exiting is still read.
+                bool exited = process.HasExited;
                 if (File.Exists(probePath))
                 {
-                    payload = JsonSerializer.Deserialize<ProbePayload>(File.ReadAllText(probePath), JsonCaseInsensitive);
-                    break;
-                }
-                if (process.HasExited)
-                {
-                    if (File.Exists(probePath))
+                    var (read, error) = ReadProbe(probePath);
+                    if (error is not null) return new ViewerProbeRun(null, null, null, null, null, null, error);
+                    if (read is not null)
                     {
-                        payload = JsonSerializer.Deserialize<ProbePayload>(File.ReadAllText(probePath), JsonCaseInsensitive);
+                        payload = read;
                         break;
                     }
+                    // Couldn't open it yet (e.g. antivirus has it): try again on the next pass.
+                }
+                else if (exited)
+                {
                     return new ViewerProbeRun(null, null, null, null, null, null, $"exited early (code {process.ExitCode})");
                 }
                 Thread.Sleep(5);
@@ -546,6 +601,12 @@ internal static class CiBenchCommand
                 Thread.Sleep(SampleMs);
             }
 
+            // Exited processes aren't sampled, so a crash while settling would otherwise read as 0 MB.
+            if (process.HasExited)
+                return new ViewerProbeRun(null, null, null, null, null, null, $"exited after page 1 (code {process.ExitCode})");
+            if (final.Processes == 0)
+                return new ViewerProbeRun(null, null, null, null, null, null, "no viewer process left to measure after page 1");
+
             const double MB = 1 << 20;
             return new ViewerProbeRun(
                 payload.MainMs,
@@ -560,7 +621,27 @@ internal static class CiBenchCommand
         {
             StopProcessTree(process, tree);
             process.Dispose();
-            try { if (File.Exists(probePath)) File.Delete(probePath); } catch (IOException) { }
+            try { if (File.Exists(probePath)) File.Delete(probePath); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>Reads the probe file: no payload and no error means it couldn't be opened yet.</summary>
+    private static (ProbePayload? Payload, string? Error) ReadProbe(string path)
+    {
+        string text;
+        try { text = File.ReadAllText(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return (null, null); }
+
+        try
+        {
+            return JsonSerializer.Deserialize<ProbePayload>(text, JsonCaseInsensitive) is { } payload
+                ? (payload, null)
+                : (null, "startup probe file was empty");
+        }
+        catch (JsonException e)
+        {
+            return (null, $"couldn't read startup probe: {e.Message}");
         }
     }
 
@@ -616,8 +697,8 @@ internal static class CiBenchCommand
         foreach (string document in docPaths.Select(Path.GetFileName).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var seenSteps = canonicalSteps
-                .Concat(baseSamples.Where(s => s.Document == document).Select(s => s.Step))
-                .Concat(headSamples.Where(s => s.Document == document).Select(s => s.Step))
+                .Concat(baseSamples.Where(s => SameDocument(s, document)).Select(s => s.Step))
+                .Concat(headSamples.Where(s => SameDocument(s, document)).Select(s => s.Step))
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
 
@@ -627,8 +708,8 @@ internal static class CiBenchCommand
 
             foreach (string step in seenSteps)
             {
-                var b = baseSamples.Where(s => s.Document == document && s.Step == step).ToList();
-                var h = headSamples.Where(s => s.Document == document && s.Step == step).ToList();
+                var b = baseSamples.Where(s => SameDocument(s, document) && s.Step == step).ToList();
+                var h = headSamples.Where(s => SameDocument(s, document) && s.Step == step).ToList();
                 if (b.Count == 0 && h.Count == 0) continue;
 
                 double? bMs = Summary.Median(b.Select(s => (double?)s.Milliseconds));
@@ -670,12 +751,23 @@ internal static class CiBenchCommand
         return (comparisons, geoMean);
     }
 
+    private static bool SameDocument(WorkloadSample sample, string fileName) =>
+        string.Equals(sample.Document, fileName, StringComparison.OrdinalIgnoreCase);
+
     private static string FormatMarkdown(CiBenchResults results, List<BenchDocument> documents)
     {
         var sb = new StringBuilder();
         sb.AppendLine(CommentMarker);
         sb.AppendLine($"### Benchmark (`{results.BaseLabel}` → `{results.HeadLabel}`)");
         sb.AppendLine();
+        if (HeadFailures(results) is { Count: > 0 } headFailures)
+        {
+            sb.AppendLine("> [!CAUTION]");
+            sb.AppendLine("> The head build failed where the base build didn't:");
+            foreach (string failure in headFailures)
+                sb.AppendLine($"> - {failure}");
+            sb.AppendLine();
+        }
         sb.AppendLine("| Metric | Base | Head | Delta |");
         sb.AppendLine("| --- | ---: | ---: | ---: |");
 
@@ -715,11 +807,19 @@ internal static class CiBenchCommand
             sb.AppendLine("<details>");
             sb.AppendLine("<summary>Viewer details</summary>");
             sb.AppendLine();
-            if (vDetails.BaseError is not null)
-                sb.AppendLine($"> `base` skipped: {vDetails.BaseError}");
-            if (vDetails.HeadError is not null)
-                sb.AppendLine($"> `head` failed: {vDetails.HeadError}");
-            if (vDetails.BaseError is not null || vDetails.HeadError is not null)
+            var notes = new List<string>();
+            if (vDetails.BaseError is not null) notes.Add($"`base` {vDetails.BaseError}");
+            if (vDetails.HeadError is not null) notes.Add($"`head` {vDetails.HeadError}");
+            foreach (var d in vDetails.Documents)
+            {
+                if (d.BaseSucceeded < d.BaseRuns)
+                    notes.Add($"`base` `{d.Document}`: {d.BaseRuns - d.BaseSucceeded} of {d.BaseRuns} runs failed ({d.BaseError})");
+                if (d.HeadSucceeded < d.HeadRuns)
+                    notes.Add($"`head` `{d.Document}`: {d.HeadRuns - d.HeadSucceeded} of {d.HeadRuns} runs failed ({d.HeadError})");
+            }
+            foreach (string note in notes)
+                sb.AppendLine($"> {note}<br>");
+            if (notes.Count > 0)
                 sb.AppendLine();
 
             if (vDetails.Documents.Any(d => d.BasePageMs is not null || d.HeadPageMs is not null))
@@ -813,6 +913,11 @@ internal static class CiBenchCommand
                     ? $"{FormatBytes(t.BaseBytesRead)} → {FormatBytes(t.HeadBytesRead)}"
                     : "—";
                 sb.AppendLine($"| `{t.Document}` | {FormatMs(t.BaseMs)} | {FormatMs(t.HeadMs)} | {FormatMsDelta(t.BaseMs, t.HeadMs)} | {calls} | {read} |");
+            }
+            foreach (var t in thumbnails)
+            {
+                if (t.BaseFailed > 0) sb.AppendLine().AppendLine($"`base` `{t.Document}`: {t.BaseFailed} runs failed ({t.BaseError}).");
+                if (t.HeadFailed > 0) sb.AppendLine().AppendLine($"`head` `{t.Document}`: {t.HeadFailed} runs failed ({t.HeadError}).");
             }
             var first = thumbnails[0];
             if (first.BaseColdMs is not null && first.HeadColdMs is not null)

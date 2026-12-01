@@ -24,16 +24,13 @@ on:
         required: false
         default: "5"
 
+# Build and bench jobs run code from the PR, so they only get read access; the comment job, which runs none, can write.
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   group: bench-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
-
-env:
-  GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
   build:
@@ -44,10 +41,22 @@ jobs:
       matrix:
         side: [base, head]
     steps:
+      # On a PR both sides come from the same merge commit (github.sha): head is the commit itself and base is its
+      # first parent, the base branch it merges into. So the comparison holds only the PR's changes, even after the
+      # base branch has moved on.
       - name: Checkout ${{ matrix.side }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ matrix.side == 'base' && (github.event.pull_request.base.sha || inputs.base_ref || 'main') || '' }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || (matrix.side == 'base' && (inputs.base_ref || 'main') || '') }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && matrix.side == 'base' && 2 || 1 }}
+          persist-credentials: false
+
+      - name: Check out the merge commit's base parent
+        if: github.event_name == 'pull_request' && matrix.side == 'base'
+        shell: pwsh
+        run: |
+          git checkout --detach HEAD^1
+          if ($LASTEXITCODE) { throw "Couldn't check out the merge commit's first parent" }
 
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
@@ -81,6 +90,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
@@ -101,13 +112,13 @@ jobs:
         shell: pwsh
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref || inputs.base_ref || 'main' }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_PREFIX: ${{ github.event_name == 'pull_request' && 'pr' || github.ref_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           ROUNDS: ${{ inputs.rounds || '5' }}
           VIEWER_RUNS: ${{ inputs.viewer_runs || '5' }}
         run: |
-          $baseSha = if ($env:BASE_SHA) { $env:BASE_SHA.Substring(0, 7) } else { (Get-Content out/ci-bench-builds/base/commit.txt -Raw).Trim() }
+          # The base build's own commit: on a PR, the base branch as of the merge commit that was built.
+          $baseSha = (Get-Content out/ci-bench-builds/base/commit.txt -Raw).Trim()
           $headSha = $env:HEAD_SHA.Substring(0, 7)
           $baseLabel = "$($env:BASE_REF)@$baseSha"
           $headLabel = "$($env:HEAD_PREFIX)@$headSha"
@@ -126,23 +137,53 @@ jobs:
             --thumbnail-runs 5 `
             --viewer-runs $env:VIEWER_RUNS `
             --out "out/ci-bench/run"
-          if ($LASTEXITCODE) { throw "ci-bench failed with exit code $LASTEXITCODE" }
+          $exitCode = $LASTEXITCODE
 
-          Get-Content -Path "out/ci-bench/run/summary.md" -Raw -Encoding UTF8 |
-            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8
+          # ci-bench writes the summary before failing on head-only failures, so it's shown either way.
+          if (Test-Path "out/ci-bench/run/summary.md") {
+            Get-Content -Path "out/ci-bench/run/summary.md" -Raw -Encoding UTF8 |
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8
+          }
+          if ($exitCode) { throw "ci-bench failed with exit code $exitCode" }
 
-      - name: Update PR comment
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ci-bench-results
+          path: out/ci-bench/run/
+
+  comment:
+    name: Update PR comment
+    needs: bench
+    # Also after a failed bench, whose summary says what failed; skipped if there's no summary to post.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: ci-bench-results
+          path: out/ci-bench/run
+
+      - name: Post or update the comment
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
+          if (-not (Test-Path out/ci-bench/run/summary.md)) {
+            Write-Output "No summary to post."
+            exit 0
+          }
           $repo = $env:GITHUB_REPOSITORY
           $raw = gh api --paginate --slurp "repos/$repo/issues/$env:PR/comments?per_page=100"
           if ($LASTEXITCODE) { throw "Failed to list PR comments" }
+          # Only this workflow's own comments: anyone quoting the marker keeps theirs.
           $ids = @(($raw | Out-String | ConvertFrom-Json -NoEnumerate) | ForEach-Object { $_ } | ForEach-Object { $_ } |
-            Where-Object { $_.body -like '*<!-- recto-ci-bench -->*' } | ForEach-Object id)
+            Where-Object { $_.user.login -eq 'github-actions[bot]' -and $_.body -like '*<!-- recto-ci-bench -->*' } | ForEach-Object id)
           if ($ids.Count -gt 0) {
             gh api -X PATCH "repos/$repo/issues/comments/$($ids[-1])" -F body=@out/ci-bench/run/summary.md --silent
             if ($LASTEXITCODE) { throw "Failed to update PR comment" }
@@ -156,9 +197,3 @@ jobs:
             gh api -X POST "repos/$repo/issues/$env:PR/comments" -F body=@out/ci-bench/run/summary.md --silent
             if ($LASTEXITCODE) { throw "Failed to post PR comment" }
           }
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ !cancelled() }}
-        with:
-          name: ci-bench-results
-          path: out/ci-bench/run/

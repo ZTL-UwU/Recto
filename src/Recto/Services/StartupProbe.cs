@@ -6,9 +6,13 @@ namespace Recto.Services;
 
 /// <summary>
 /// Opt-in startup timing probe for CI benchmarks (enabled only when <c>RECTO_BENCH_OUT</c> is set).
-/// Writes process-launch-relative milestones once page 1 has been drawn by WinUI's compositor,
+/// Writes process-launch-relative milestones once WinUI starts rendering the frame with page 1 in it,
 /// without requiring <c>Windows.Graphics.Capture</c> or reflection.
 /// </summary>
+/// <remarks>
+/// The marks are taken in <c>CompositionTarget.Rendering</c>, which runs before that frame's layout and composition,
+/// so they come slightly before the frame reaches the screen and leave out the cost of composing it.
+/// </remarks>
 internal static class StartupProbe
 {
     private static string? _outPath;
@@ -30,14 +34,14 @@ internal static class StartupProbe
             : now;
     }
 
-    /// <summary>Records when the main window's first XAML frame finished rendering.</summary>
+    /// <summary>Records when the main window's first XAML frame starts rendering.</summary>
     public static void MarkWindowShown()
     {
         if (_outPath is null) return;
         Interlocked.CompareExchange(ref _windowQpc, Stopwatch.GetTimestamp(), 0);
     }
 
-    /// <summary>Records when page 1's frame finished rendering and writes the probe JSON atomically.</summary>
+    /// <summary>Records when the frame with page 1 in it starts rendering and writes the probe JSON atomically.</summary>
     public static void MarkFirstPageDrawn()
     {
         if (_outPath is null) return;

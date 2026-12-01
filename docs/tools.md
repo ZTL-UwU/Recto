@@ -112,9 +112,9 @@ Each DLL gets its own copy of Recto.Tools in `out\pdfium-bench\tools`, and the c
 
 ## CI benchmark
 
-`.github/workflows/bench.yml` builds the PR's base and head commits in parallel (tools, thumbnail handler, and Native AOT `Recto.exe`), then runs `ci-bench` on a single runner with interleaved alternating-order processes to cancel out VM noise, and posts (or updates) a PR comment with the results:
+`.github/workflows/bench.yml` builds base and head in parallel (tools, thumbnail handler, and Native AOT `Recto.exe`), then runs `ci-bench` on a single runner with interleaved alternating-order processes to cancel out VM noise, and posts (or updates) a PR comment with the results. Head is the PR's merge commit and base is its first parent, so the comparison holds only the PR's changes even after the base branch moves. Failures on head that base doesn't have (a viewer that doesn't start or crashes, a thumbnail that fails) are flagged at the top of the comment and fail the check:
 
-- **Viewer startup & memory** (`Recto.exe`): uses an opt-in in-app WinUI probe (`RECTO_BENCH_OUT`, no `Windows.Graphics.Capture` required) to record launch → `Main`, launch → first window frame, launch → page 1 drawn, plus settled private working set, peak working set, and commit.
+- **Viewer startup & memory** (`Recto.exe`): uses an opt-in in-app WinUI probe (`RECTO_BENCH_OUT`, no `Windows.Graphics.Capture` required) to record launch → `Main`, launch → first window frame, launch → page 1's frame, plus settled private working set, peak working set, and commit. The frame marks are taken as WinUI starts rendering the frame (`CompositionTarget.Rendering`), slightly before it's on screen.
 - **PDF workload** (`tools/Recto.Tools/Pdfium/Workload.cs`): wall time and managed allocations per step on the generated benchmark documents (`short.pdf` and `heavy.pdf`), plus median process peak working set and commit.
 - **Thumbnail handler** (`src/Recto.Thumbnails`): out-of-process COM rendering time, stream call count, bytes read, and cold host load time.
 - **Binary sizes**: `Recto.exe`, `Recto.Thumbnails.dll`, and `pdfium.dll`.
