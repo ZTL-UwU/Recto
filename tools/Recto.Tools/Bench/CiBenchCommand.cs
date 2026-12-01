@@ -674,56 +674,51 @@ internal static class CiBenchCommand
     {
         var sb = new StringBuilder();
         sb.AppendLine(CommentMarker);
-        string title = results.Viewer is not null ? "CI Benchmark" : "Headless Benchmark";
-        sb.AppendLine($"## {title} (`{results.BaseLabel}` vs `{results.HeadLabel}`)");
+        sb.AppendLine($"### Benchmark (`{results.BaseLabel}` → `{results.HeadLabel}`)");
         sb.AppendLine();
-
-        // Compact overview table.
-        sb.AppendLine("### Summary");
-        sb.AppendLine();
-        sb.AppendLine("| Benchmark | Base | Head | Delta |");
+        sb.AppendLine("| Metric | Base | Head | Delta |");
         sb.AppendLine("| --- | ---: | ---: | ---: |");
 
         if (results.Viewer is { } viewer && viewer.Documents.Any(d => d.BasePageMs is not null || d.HeadPageMs is not null))
         {
             foreach (var v in viewer.Documents)
-                sb.AppendLine($"| Viewer page 1 · `{v.Document}` | {FormatMs(v.BasePageMs)} | {FormatMs(v.HeadPageMs)} | {FormatMsDelta(v.BasePageMs, v.HeadPageMs)} |");
+                sb.AppendLine($"| Viewer page 1 (`{v.Document}`) | {FormatMs(v.BasePageMs)} | {FormatMs(v.HeadPageMs)} | {FormatMsDelta(v.BasePageMs, v.HeadPageMs)} |");
             foreach (var v in viewer.Documents)
-                sb.AppendLine($"| Viewer memory · `{v.Document}` | {FormatMB(v.BaseMemoryMB)} | {FormatMB(v.HeadMemoryMB)} | {FormatMBDelta(v.BaseMemoryMB, v.HeadMemoryMB)} |");
+                sb.AppendLine($"| Viewer memory (`{v.Document}`) | {FormatMB(v.BaseMemoryMB)} | {FormatMB(v.HeadMemoryMB)} | {FormatMBDelta(v.BaseMemoryMB, v.HeadMemoryMB)} |");
         }
         foreach (var total in results.Workload.Where(s => s.Step == "total"))
         {
-            string label = DocLabel(total.Document, documents);
-            sb.AppendLine($"| Workload · {label} | {FormatMs(total.BaseMs)} | {FormatMs(total.HeadMs)} | {FormatMsDelta(total.BaseMs, total.HeadMs)} |");
+            string id = DocId(total.Document, documents);
+            sb.AppendLine($"| Workload (`{id}`) | {FormatMs(total.BaseMs)} | {FormatMs(total.HeadMs)} | {FormatMsDelta(total.BaseMs, total.HeadMs)} |");
         }
         if (results.OverallGeoMeanRatio is { } ratio)
         {
             double pct = (ratio - 1) * 100;
-            sb.AppendLine(CultureInfo.InvariantCulture, $"| **Workload · geometric mean** | — | — | **{pct:+0.0;-0.0;0.0}%** |");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"| **Workload (geomean)** | — | — | **{pct:+0.0;-0.0;0.0}%** |");
         }
         if (results.Thumbnails is { Count: > 0 } thumbs)
         {
             foreach (var t in thumbs)
-                sb.AppendLine($"| Thumbnail ({results.ThumbnailSize} px) · `{t.Document}` | {FormatMs(t.BaseMs)} | {FormatMs(t.HeadMs)} | {FormatMsDelta(t.BaseMs, t.HeadMs)} |");
+                sb.AppendLine($"| Thumbnail (`{t.Document}`) | {FormatMs(t.BaseMs)} | {FormatMs(t.HeadMs)} | {FormatMsDelta(t.BaseMs, t.HeadMs)} |");
         }
         if (results.ProcessMemory.BasePeakWorkingSetMB is not null || results.ProcessMemory.HeadPeakWorkingSetMB is not null)
         {
-            sb.AppendLine($"| Workload peak working set | {FormatMB(results.ProcessMemory.BasePeakWorkingSetMB)} | {FormatMB(results.ProcessMemory.HeadPeakWorkingSetMB)} | {FormatMBDelta(results.ProcessMemory.BasePeakWorkingSetMB, results.ProcessMemory.HeadPeakWorkingSetMB)} |");
+            sb.AppendLine($"| Workload peak memory | {FormatMB(results.ProcessMemory.BasePeakWorkingSetMB)} | {FormatMB(results.ProcessMemory.HeadPeakWorkingSetMB)} | {FormatMBDelta(results.ProcessMemory.BasePeakWorkingSetMB, results.ProcessMemory.HeadPeakWorkingSetMB)} |");
         }
         foreach (var f in results.BinarySizes)
-            sb.AppendLine($"| Binary size · `{f.Name}` | {FormatBytes(f.BaseBytes)} | {FormatBytes(f.HeadBytes)} | {FormatBytesDelta(f.BaseBytes, f.HeadBytes)} |");
+            sb.AppendLine($"| Size: `{f.Name}` | {FormatBytes(f.BaseBytes)} | {FormatBytes(f.HeadBytes)} | {FormatBytesDelta(f.BaseBytes, f.HeadBytes)} |");
 
-        // Viewer startup & memory details.
+        // Viewer details.
         if (results.Viewer is { } vDetails)
         {
             sb.AppendLine();
             sb.AppendLine("<details>");
-            sb.AppendLine("<summary>Viewer startup &amp; memory details (in-app WinUI probe)</summary>");
+            sb.AppendLine("<summary>Viewer details</summary>");
             sb.AppendLine();
             if (vDetails.BaseError is not null)
-                sb.AppendLine($"> Note: `base` viewer probe skipped ({vDetails.BaseError}). This is expected when `base` predates `StartupProbe`.");
+                sb.AppendLine($"> `base` skipped: {vDetails.BaseError}");
             if (vDetails.HeadError is not null)
-                sb.AppendLine($"> Note: `head` viewer probe failed ({vDetails.HeadError}).");
+                sb.AppendLine($"> `head` failed: {vDetails.HeadError}");
             if (vDetails.BaseError is not null || vDetails.HeadError is not null)
                 sb.AppendLine();
 
@@ -731,31 +726,31 @@ internal static class CiBenchCommand
             {
                 foreach (var d in vDetails.Documents)
                 {
-                    sb.AppendLine($"#### `{d.Document}` ({d.DocumentName})");
+                    sb.AppendLine($"**`{d.Document}`** ({d.DocumentName})");
                     sb.AppendLine();
                     sb.AppendLine("| Metric | Base | Head | Delta |");
                     sb.AppendLine("| --- | ---: | ---: | ---: |");
-                    sb.AppendLine($"| Launch → `Main` | {FormatMs(d.BaseMainMs)} | {FormatMs(d.HeadMainMs)} | {FormatMsDelta(d.BaseMainMs, d.HeadMainMs)} |");
-                    sb.AppendLine($"| Launch → first window frame | {FormatMs(d.BaseWindowMs)} | {FormatMs(d.HeadWindowMs)} | {FormatMsDelta(d.BaseWindowMs, d.HeadWindowMs)} |");
-                    sb.AppendLine($"| Launch → page 1 drawn | {FormatMs(d.BasePageMs)} | {FormatMs(d.HeadPageMs)} | {FormatMsDelta(d.BasePageMs, d.HeadPageMs)} |");
-                    sb.AppendLine($"| Settled private working set | {FormatMB(d.BaseMemoryMB)} | {FormatMB(d.HeadMemoryMB)} | {FormatMBDelta(d.BaseMemoryMB, d.HeadMemoryMB)} |");
-                    sb.AppendLine($"| Peak private working set | {FormatMB(d.BasePeakMemoryMB)} | {FormatMB(d.HeadPeakMemoryMB)} | {FormatMBDelta(d.BasePeakMemoryMB, d.HeadPeakMemoryMB)} |");
-                    sb.AppendLine($"| Commit (private bytes) | {FormatMB(d.BaseCommitMB)} | {FormatMB(d.HeadCommitMB)} | {FormatMBDelta(d.BaseCommitMB, d.HeadCommitMB)} |");
+                    sb.AppendLine($"| Main | {FormatMs(d.BaseMainMs)} | {FormatMs(d.HeadMainMs)} | {FormatMsDelta(d.BaseMainMs, d.HeadMainMs)} |");
+                    sb.AppendLine($"| Window | {FormatMs(d.BaseWindowMs)} | {FormatMs(d.HeadWindowMs)} | {FormatMsDelta(d.BaseWindowMs, d.HeadWindowMs)} |");
+                    sb.AppendLine($"| Page 1 | {FormatMs(d.BasePageMs)} | {FormatMs(d.HeadPageMs)} | {FormatMsDelta(d.BasePageMs, d.HeadPageMs)} |");
+                    sb.AppendLine($"| Memory | {FormatMB(d.BaseMemoryMB)} | {FormatMB(d.HeadMemoryMB)} | {FormatMBDelta(d.BaseMemoryMB, d.HeadMemoryMB)} |");
+                    sb.AppendLine($"| Peak | {FormatMB(d.BasePeakMemoryMB)} | {FormatMB(d.HeadPeakMemoryMB)} | {FormatMBDelta(d.BasePeakMemoryMB, d.HeadPeakMemoryMB)} |");
+                    sb.AppendLine($"| Commit | {FormatMB(d.BaseCommitMB)} | {FormatMB(d.HeadCommitMB)} | {FormatMBDelta(d.BaseCommitMB, d.HeadCommitMB)} |");
                     sb.AppendLine();
                 }
             }
             sb.AppendLine("</details>");
         }
 
-        // Per-document workload breakdown.
+        // Workload details.
         bool hasAlloc = results.Workload.Any(w => w.BaseAllocatedBytes is not null && w.HeadAllocatedBytes is not null);
         sb.AppendLine();
         sb.AppendLine("<details>");
-        sb.AppendLine("<summary>Workload breakdown by document &amp; step</summary>");
+        sb.AppendLine("<summary>Workload details</summary>");
         sb.AppendLine();
         foreach (var group in results.Workload.GroupBy(w => w.Document))
         {
-            sb.AppendLine($"#### `{group.Key}` ({DocLabel(group.Key, documents)})");
+            sb.AppendLine($"**`{group.Key}`** ({DocLabel(group.Key, documents)})");
             sb.AppendLine();
             if (hasAlloc)
             {
@@ -792,7 +787,7 @@ internal static class CiBenchCommand
 
         if (results.ProcessMemory.BasePeakCommitMB is not null || results.ProcessMemory.HeadPeakCommitMB is not null)
         {
-            sb.AppendLine("#### Workload process memory (median across rounds)");
+            sb.AppendLine("**Process memory**");
             sb.AppendLine();
             sb.AppendLine("| Metric | Base | Head | Delta |");
             sb.AppendLine("| --- | ---: | ---: | ---: |");
@@ -802,12 +797,12 @@ internal static class CiBenchCommand
         }
         sb.AppendLine("</details>");
 
-        // Thumbnail handler details.
+        // Thumbnail details.
         if (results.Thumbnails is { Count: > 0 } thumbnails)
         {
             sb.AppendLine();
             sb.AppendLine("<details>");
-            sb.AppendLine($"<summary>Thumbnail handler details ({results.ThumbnailSize} px, out-of-process COM)</summary>");
+            sb.AppendLine($"<summary>Thumbnail details ({results.ThumbnailSize} px)</summary>");
             sb.AppendLine();
             sb.AppendLine("| Document | Base | Head | Δ Time | Stream calls | Read |");
             sb.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: |");
@@ -823,25 +818,25 @@ internal static class CiBenchCommand
             if (first.BaseColdMs is not null && first.HeadColdMs is not null)
             {
                 sb.AppendLine();
-                sb.AppendLine($"Cold host load (first thumbnail, un-warmed): base {FormatMs(first.BaseColdMs)}, head {FormatMs(first.HeadColdMs)}.");
+                sb.AppendLine($"Cold load: base {FormatMs(first.BaseColdMs)}, head {FormatMs(first.HeadColdMs)}.");
             }
             sb.AppendLine();
             sb.AppendLine("</details>");
         }
 
         sb.AppendLine();
-        var parts = new List<string>
-        {
-            $"{results.Rounds} workload rounds × {results.Iterations} iterations",
-        };
-        if (results.ThumbnailRuns is { } tr) parts.Add($"{tr} thumbnail runs");
-        if (results.Viewer is { } vr) parts.Add($"{vr.Runs} viewer runs");
-        string viewerNote = results.Viewer is not null
-            ? "Viewer timing uses the in-app WinUI probe (no screen capture; software/WARP rendering on CI runners)."
-            : "Headless only (viewer UI benchmark requires a desktop/DWM session).";
+        var parts = new List<string> { $"{results.Rounds}×{results.Iterations} workload" };
+        if (results.ThumbnailRuns is { } tr) parts.Add($"{tr} thumbnail");
+        if (results.Viewer is { } vr) parts.Add($"{vr.Runs} viewer");
         sb.AppendLine(CultureInfo.InvariantCulture,
-            $"<sub>Runner: {results.Machine} · {results.Windows} · {string.Join(", ", parts)}. {viewerNote}</sub>");
+            $"<sub>{results.Machine} · {results.Windows} · {string.Join(", ", parts)} runs</sub>");
         return sb.ToString();
+    }
+
+    private static string DocId(string fileName, List<BenchDocument> documents)
+    {
+        var match = documents.FirstOrDefault(d => string.Equals(Path.GetFileName(d.Path), fileName, StringComparison.OrdinalIgnoreCase));
+        return match?.Id ?? Path.GetFileNameWithoutExtension(fileName);
     }
 
     private static string DocLabel(string fileName, List<BenchDocument> documents)

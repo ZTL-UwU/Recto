@@ -131,34 +131,30 @@ jobs:
           Get-Content -Path "out/ci-bench/run/summary.md" -Raw -Encoding UTF8 |
             Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8
 
-      - name: Post or update PR comment
+      - name: Update PR comment
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           $repo = $env:GITHUB_REPOSITORY
-          $pr = $env:PR_NUMBER
-          $marker = '<!-- recto-ci-bench -->'
-
-          $existing = gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" `
-            --jq ".[] | select(.body | contains(\"$marker\")) | .id" | Select-Object -First 1
-
-          $payloadPath = "out/ci-bench/comment.json"
-          @{ body = (Get-Content -Path "out/ci-bench/run/summary.md" -Raw -Encoding UTF8) } |
-            ConvertTo-Json -Depth 2 |
-            Set-Content -Path $payloadPath -Encoding UTF8
-
-          if ($existing) {
-            gh api --method PATCH "repos/$repo/issues/comments/$existing" --input $payloadPath | Out-Null
-            if ($LASTEXITCODE) { throw "Failed to update PR comment #$existing" }
-            Write-Host "Updated PR comment #$existing."
+          $raw = gh api --paginate --slurp "repos/$repo/issues/$env:PR/comments?per_page=100"
+          if ($LASTEXITCODE) { throw "Failed to list PR comments" }
+          $ids = @(($raw | Out-String | ConvertFrom-Json -NoEnumerate) | ForEach-Object { $_ } | ForEach-Object { $_ } |
+            Where-Object { $_.body -like '*<!-- recto-ci-bench -->*' } | ForEach-Object id)
+          if ($ids.Count -gt 0) {
+            gh api -X PATCH "repos/$repo/issues/comments/$($ids[-1])" -F body=@out/ci-bench/run/summary.md --silent
+            if ($LASTEXITCODE) { throw "Failed to update PR comment" }
+            if ($ids.Count -gt 1) {
+              foreach ($old in $ids[0..($ids.Count - 2)]) {
+                gh api -X DELETE "repos/$repo/issues/comments/$old" --silent
+              }
+            }
           }
           else {
-            gh api --method POST "repos/$repo/issues/$pr/comments" --input $payloadPath | Out-Null
-            if ($LASTEXITCODE) { throw "Failed to create PR comment on #$pr" }
-            Write-Host "Created new PR comment on #$pr."
+            gh api -X POST "repos/$repo/issues/$env:PR/comments" -F body=@out/ci-bench/run/summary.md --silent
+            if ($LASTEXITCODE) { throw "Failed to post PR comment" }
           }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
