@@ -1444,7 +1444,7 @@ public sealed partial class DocumentView : UserControl
     // has got to whenever that's moved on far enough to look blurry, and once it stops, so they don't stay blurry until
     // the fingers come off. Each render replaces the last; they're kept apart so PDFium isn't kept busy with them.
     /// <summary>In milliseconds: the least time between renders during a pinch, and how long it stays put before it's rendered.</summary>
-    private const int ZoomRenderInterval = 100;
+    private const int ZoomRenderInterval = 50;
     /// <summary>How far a pinch zooms from what the pages show, as a factor, before they're rendered again on the way.</summary>
     private const double ZoomRenderStep = 1.1;
     private long _lastZoomRender;
