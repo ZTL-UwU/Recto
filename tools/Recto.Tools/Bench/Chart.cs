@@ -77,15 +77,14 @@ internal static class Chart
     }
 
     /// <summary>
-    /// Bars for each of <paramref name="apps"/>, a column of them for each document side by side, on one axis up to the
-    /// largest value so the documents compare. The app names are on the left, once.
+    /// Bars for each of <paramref name="apps"/>, a column of them for each document side by side, each on its own axis.
+    /// The app names are on the left, once.
     /// </summary>
     private static string Panel(List<DocumentInfo> documents, IReadOnlyList<string> apps, Func<string, string, double?> Value,
         string unit, Dictionary<string, string>? versions, int left, out int height)
     {
         // Room after the bars for the longest value, and between columns.
         const int ValueRoom = 64, ColumnGap = 24, Top = 8, BarHeight = 18, RowHeight = 32, LabelHeight = 24;
-        var (axisMax, step) = Axis(documents.SelectMany(d => apps.Select(a => Value(a, d.Id) ?? 0)).DefaultIfEmpty(0).Max());
         double columnWidth = (PanelWidth - left - ColumnGap * (documents.Count - 1)) / (double)Math.Max(1, documents.Count);
         int plotTop = Top + LabelHeight, plotBottom = plotTop + apps.Count * RowHeight;
         height = plotBottom + 24;
@@ -113,6 +112,7 @@ internal static class Chart
         for (int column = 0; column < documents.Count; column++)
         {
             var document = documents[column];
+            var (axisMax, step) = Axis(apps.Select(a => Value(a, document.Id) ?? 0).DefaultIfEmpty(0).Max());
             double start = left + column * (columnWidth + ColumnGap);
             double X(double value) => start + value / axisMax * (columnWidth - ValueRoom);
             svg.Append($"""<text x="{N(start)}" y="{Top + 15}" font-size="12" font-weight="600" fill="#4a5a72">{HtmlEncode(document.Name)}</text>""");

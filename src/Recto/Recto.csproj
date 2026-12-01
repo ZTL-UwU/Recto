@@ -8,7 +8,7 @@
     <WindowsSdkPackageVersion>10.0.26100.87</WindowsSdkPackageVersion>
     <RootNamespace>Recto</RootNamespace>
     <AssemblyName>Recto</AssemblyName>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>Recto</Product>
     <Copyright>Copyright (c) 2026 Tony Zhang</Copyright>
     <ApplicationManifest>app.manifest</ApplicationManifest>

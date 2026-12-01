@@ -299,7 +299,7 @@ internal static class Dialogs
         panel.Children.Add(new TextBlock { Text = "Recto", Style = AppStyle("SubtitleTextBlockStyle"), HorizontalAlignment = HorizontalAlignment.Center });
         panel.Children.Add(new TextBlock
         {
-            Text = Strings.Format("Version", version?.ToString(3) ?? "1.0.0"),
+            Text = Strings.Format("Version", version?.ToString(3) ?? "1.1.0"),
             Style = AppStyle("SecondaryTextBlockStyle"),
             HorizontalAlignment = HorizontalAlignment.Center,
         });
