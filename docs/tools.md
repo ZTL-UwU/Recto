@@ -112,16 +112,17 @@ Each DLL gets its own copy of Recto.Tools in `out\pdfium-bench\tools`, and the c
 
 ## CI benchmark
 
-GitHub-hosted Windows runners have no interactive desktop/DWM session for the viewer benchmark, so `.github/workflows/bench.yml` runs `ci-bench` on pull requests instead. It builds both the PR's base commit and head commit on the same runner, interleaves them in alternating-order child processes to cancel out VM noise, and posts (or updates) a PR comment with the results:
+`.github/workflows/bench.yml` builds the PR's base and head commits in parallel (tools, thumbnail handler, and Native AOT `Recto.exe`), then runs `ci-bench` on a single runner with interleaved alternating-order processes to cancel out VM noise, and posts (or updates) a PR comment with the results:
 
+- **Viewer startup & memory** (`Recto.exe`): uses an opt-in in-app WinUI probe (`RECTO_BENCH_OUT`, no `Windows.Graphics.Capture` required) to record launch → `Main`, launch → first window frame, launch → page 1 drawn, plus settled private working set, peak working set, and commit.
 - **PDF workload** (`tools/Recto.Tools/Pdfium/Workload.cs`): wall time and managed allocations per step on the generated benchmark documents (`short.pdf` and `heavy.pdf`), plus median process peak working set and commit.
 - **Thumbnail handler** (`src/Recto.Thumbnails`): out-of-process COM rendering time, stream call count, bytes read, and cold host load time.
-- **Binary sizes**: `Recto.Thumbnails.dll` and `pdfium.dll`.
+- **Binary sizes**: `Recto.exe`, `Recto.Thumbnails.dll`, and `pdfium.dll`.
 
-To run it locally against two built tool folders:
+To run it locally against two built folders:
 
 ```powershell
-dotnet run --project tools/Recto.Tools -c Release -- ci-bench --base <base-tools-dir> --head <head-tools-dir> --base-thumbnail <base-dll> --head-thumbnail <head-dll>
+dotnet run --project tools/Recto.Tools -c Release -- ci-bench --base <base-tools-dir> --head <head-tools-dir> --base-thumbnail <base-dll> --head-thumbnail <head-dll> --base-app <base-recto.exe> --head-app <head-recto.exe>
 ```
 
 Results go to `out\ci-bench\<date-time>\` (or `--out <dir>`): `results.json`, `samples.jsonl` and `summary.md`.

@@ -19,6 +19,10 @@ on:
         description: "Interleaved workload rounds per build"
         required: false
         default: "5"
+      viewer_runs:
+        description: "Interleaved viewer startup probe runs per build"
+        required: false
+        default: "5"
 
 permissions:
   contents: read
@@ -32,44 +36,68 @@ env:
   GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
-  bench:
+  build:
+    name: Build ${{ matrix.side }}
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
+    strategy:
+      matrix:
+        side: [base, head]
     steps:
-      - name: Checkout head
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - name: Checkout base
+      - name: Checkout ${{ matrix.side }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.base.sha || inputs.base_ref || 'main' }}
-          path: _base
+          ref: ${{ matrix.side == 'base' && (github.event.pull_request.base.sha || inputs.base_ref || 'main') || '' }}
 
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 10.0.x
 
-      - name: Build base (tools and thumbnail handler)
-        working-directory: _base
+      - name: Build tools, thumbnail handler, and app
         shell: pwsh
         run: |
-          dotnet build tools/Recto.Tools/Recto.Tools.csproj -c Release -o out/ci-bench-builds/tools
-          if ($LASTEXITCODE) { throw "Base Recto.Tools build failed" }
-          dotnet publish src/Recto.Thumbnails/Recto.Thumbnails.csproj -c Release -r win-x64 -o out/ci-bench-builds/thumbnails
-          if ($LASTEXITCODE) { throw "Base Recto.Thumbnails publish failed" }
-          Copy-Item out/ci-bench-builds/tools/pdfium.dll out/ci-bench-builds/thumbnails/pdfium.dll -Force
+          dotnet build tools/Recto.Tools/Recto.Tools.csproj -c Release -o out/ci-bench-build/tools
+          if ($LASTEXITCODE) { throw "Recto.Tools build failed" }
 
-      - name: Build head (tools and thumbnail handler)
-        shell: pwsh
-        run: |
-          dotnet build tools/Recto.Tools/Recto.Tools.csproj -c Release -o out/ci-bench-builds/head/tools
-          if ($LASTEXITCODE) { throw "Head Recto.Tools build failed" }
-          dotnet publish src/Recto.Thumbnails/Recto.Thumbnails.csproj -c Release -r win-x64 -o out/ci-bench-builds/head/thumbnails
-          if ($LASTEXITCODE) { throw "Head Recto.Thumbnails publish failed" }
-          Copy-Item out/ci-bench-builds/head/tools/pdfium.dll out/ci-bench-builds/head/thumbnails/pdfium.dll -Force
+          dotnet publish src/Recto.Thumbnails/Recto.Thumbnails.csproj -c Release -r win-x64 -o out/ci-bench-build/thumbnails
+          if ($LASTEXITCODE) { throw "Recto.Thumbnails publish failed" }
+          Copy-Item out/ci-bench-build/tools/pdfium.dll out/ci-bench-build/thumbnails/pdfium.dll -Force
 
-      # Headless only: GitHub-hosted Windows runners have no interactive desktop/DWM session for the viewer benchmark.
-      - name: Run headless paired benchmark
+          dotnet publish src/Recto/Recto.csproj -c Release -p:Platform=x64 -r win-x64 -o out/ci-bench-build/app
+          if ($LASTEXITCODE) { throw "Recto publish failed" }
+
+          (git rev-parse --short=7 HEAD).Trim() | Set-Content -Path out/ci-bench-build/commit.txt -Encoding UTF8
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-bench-${{ matrix.side }}
+          path: out/ci-bench-build/
+          retention-days: 1
+
+  bench:
+    name: Run benchmark
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-bench-base
+          path: out/ci-bench-builds/base
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-bench-head
+          path: out/ci-bench-builds/head
+
+      # Viewer startup & memory use Recto's opt-in RECTO_BENCH_OUT in-app probe (no Windows.Graphics.Capture required).
+      - name: Run paired benchmark
         shell: pwsh
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref || inputs.base_ref || 'main' }}
@@ -77,22 +105,26 @@ jobs:
           HEAD_PREFIX: ${{ github.event_name == 'pull_request' && 'pr' || github.ref_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           ROUNDS: ${{ inputs.rounds || '5' }}
+          VIEWER_RUNS: ${{ inputs.viewer_runs || '5' }}
         run: |
-          $baseSha = if ($env:BASE_SHA) { $env:BASE_SHA.Substring(0, 7) } else { (git -C _base rev-parse --short=7 HEAD).Trim() }
+          $baseSha = if ($env:BASE_SHA) { $env:BASE_SHA.Substring(0, 7) } else { (Get-Content out/ci-bench-builds/base/commit.txt -Raw).Trim() }
           $headSha = $env:HEAD_SHA.Substring(0, 7)
           $baseLabel = "$($env:BASE_REF)@$baseSha"
           $headLabel = "$($env:HEAD_PREFIX)@$headSha"
 
           & out/ci-bench-builds/head/tools/Recto.Tools.exe ci-bench `
-            --base "_base/out/ci-bench-builds/tools" `
+            --base "out/ci-bench-builds/base/tools" `
             --head "out/ci-bench-builds/head/tools" `
-            --base-thumbnail "_base/out/ci-bench-builds/thumbnails/Recto.Thumbnails.dll" `
+            --base-thumbnail "out/ci-bench-builds/base/thumbnails/Recto.Thumbnails.dll" `
             --head-thumbnail "out/ci-bench-builds/head/thumbnails/Recto.Thumbnails.dll" `
+            --base-app "out/ci-bench-builds/base/app/Recto.exe" `
+            --head-app "out/ci-bench-builds/head/app/Recto.exe" `
             --base-label $baseLabel `
             --head-label $headLabel `
             --rounds $env:ROUNDS `
             --iterations 2 `
             --thumbnail-runs 5 `
+            --viewer-runs $env:VIEWER_RUNS `
             --out "out/ci-bench/run"
           if ($LASTEXITCODE) { throw "ci-bench failed with exit code $LASTEXITCODE" }
 

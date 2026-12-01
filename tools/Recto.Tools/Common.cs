@@ -18,7 +18,7 @@ internal sealed class Options
         ["pgo-train"] = ["corpus"],
         ["pdfium-bench"] = ["dlls", "docs", "rounds", "iterations"],
         ["pdfium-bench-run"] = ["docs", "iterations"],
-        ["ci-bench"] = ["base", "head", "base-thumbnail", "head-thumbnail", "base-label", "head-label", "docs", "rounds", "iterations", "thumbnail-runs", "thumbnail-warmup", "thumbnail-size", "timeout", "out"],
+        ["ci-bench"] = ["base", "head", "base-thumbnail", "head-thumbnail", "base-app", "head-app", "base-label", "head-label", "docs", "rounds", "iterations", "thumbnail-runs", "thumbnail-warmup", "thumbnail-size", "viewer-runs", "viewer-warmup", "viewer-settle", "viewer-timeout", "timeout", "out"],
         ["thumbnail-host"] = ["extract-image"],
     };
 

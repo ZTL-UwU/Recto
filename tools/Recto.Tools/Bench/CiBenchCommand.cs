@@ -8,11 +8,14 @@ using Recto.Tools.Pdfium;
 namespace Recto.Tools.Bench;
 
 /// <summary>
-/// Headless paired A/B benchmark for GitHub Actions pull requests. Runs a baseline and PR build of this tool
-/// interleaved in alternating-order child processes on the same runner, measures Recto's PDF workload (time, managed
-/// allocations, and process peak memory) and optionally the out-of-process File Explorer thumbnail handler and binary
-/// sizes, then writes results.json and a PR-ready summary.md. Viewer UI benchmarking is intentionally omitted because
-/// CI runners have no interactive desktop/DWM session.
+/// Paired A/B benchmark for GitHub Actions pull requests. Runs baseline and PR builds interleaved in alternating-order
+/// child processes on the same runner, measuring:
+/// 1. Recto's headless PDF workload (time, managed allocations, and process peak memory)
+/// 2. Optionally, the out-of-process File Explorer thumbnail handler (time, stream calls, bytes read)
+/// 3. Optionally, the WinUI 3 viewer (<c>Recto.exe</c>) via its opt-in in-app <c>RECTO_BENCH_OUT</c> startup probe and
+///    settled private working set (no <c>Windows.Graphics.Capture</c> required)
+/// 4. Published binary sizes
+/// Writes <c>results.json</c>, <c>samples.jsonl</c>, and a PR-ready <c>summary.md</c>.
 /// </summary>
 internal static class CiBenchCommand
 {
@@ -23,6 +26,17 @@ internal static class CiBenchCommand
     private sealed record ProcessMemorySample(ulong PeakWorkingSetBytes, ulong PeakCommitBytes);
 
     private sealed record SideRun(List<WorkloadSample> Samples, ProcessMemorySample? Memory);
+
+    private sealed record ProbePayload(double MainMs, double? WindowMs, double PageMs);
+
+    private sealed record ViewerProbeRun(
+        double? MainMs,
+        double? WindowMs,
+        double? PageMs,
+        double? MemoryMB,
+        double? PeakMemoryMB,
+        double? CommitMB,
+        string? Error);
 
     private sealed record StepComparison(
         string Document,
@@ -56,6 +70,33 @@ internal static class CiBenchCommand
         double? BaseColdMs,
         double? HeadColdMs);
 
+    private sealed record ViewerDocComparison(
+        string Document,
+        string DocumentName,
+        int BaseSucceeded,
+        int BaseRuns,
+        int HeadSucceeded,
+        int HeadRuns,
+        double? BaseMainMs,
+        double? HeadMainMs,
+        double? BaseWindowMs,
+        double? HeadWindowMs,
+        double? BasePageMs,
+        double? HeadPageMs,
+        double? BaseMemoryMB,
+        double? HeadMemoryMB,
+        double? BasePeakMemoryMB,
+        double? HeadPeakMemoryMB,
+        double? BaseCommitMB,
+        double? HeadCommitMB);
+
+    private sealed record ViewerComparison(
+        int Runs,
+        double SettleSeconds,
+        string? BaseError,
+        string? HeadError,
+        List<ViewerDocComparison> Documents);
+
     private sealed record FileSizeComparison(string Name, long BaseBytes, long HeadBytes);
 
     private sealed record CiBenchResults(
@@ -72,18 +113,27 @@ internal static class CiBenchCommand
         List<StepComparison> Workload,
         MemoryComparison ProcessMemory,
         List<ThumbnailComparison>? Thumbnails,
+        ViewerComparison? Viewer,
         List<FileSizeComparison> BinarySizes);
+
+    private static readonly JsonSerializerOptions JsonCaseInsensitive = new(JsonSerializerDefaults.Web);
 
     public static async Task RunAsync(Options options)
     {
-        string baseExe = ResolveToolsExe(options.String("base") ?? throw new ToolException("ci-bench needs --base <dir|exe>."));
-        string headExe = ResolveToolsExe(options.String("head") ?? throw new ToolException("ci-bench needs --head <dir|exe>."));
+        string baseExe = ResolveExe(options.String("base") ?? throw new ToolException("ci-bench needs --base <dir|exe>."), "Recto.Tools.exe");
+        string headExe = ResolveExe(options.String("head") ?? throw new ToolException("ci-bench needs --head <dir|exe>."), "Recto.Tools.exe");
+
         string? baseThumb = options.String("base-thumbnail") is { } bt ? Path.GetFullPath(bt) : null;
         string? headThumb = options.String("head-thumbnail") is { } ht ? Path.GetFullPath(ht) : null;
         if ((baseThumb is null) != (headThumb is null))
             throw new ToolException("Pass both --base-thumbnail and --head-thumbnail, or neither.");
         if (baseThumb is not null && !File.Exists(baseThumb)) throw new ToolException($"Can't find {baseThumb}.");
         if (headThumb is not null && !File.Exists(headThumb)) throw new ToolException($"Can't find {headThumb}.");
+
+        string? baseApp = options.String("base-app") is { } ba ? ResolveExe(ba, "Recto.exe") : null;
+        string? headApp = options.String("head-app") is { } ha ? ResolveExe(ha, "Recto.exe") : null;
+        if ((baseApp is null) != (headApp is null))
+            throw new ToolException("Pass both --base-app and --head-app, or neither.");
 
         string baseLabel = options.String("base-label") ?? "base";
         string headLabel = options.String("head-label") ?? "head";
@@ -92,11 +142,16 @@ internal static class CiBenchCommand
         int thumbRuns = (int)options.Number("thumbnail-runs", 5);
         int thumbWarmup = (int)options.Number("thumbnail-warmup", 1);
         int thumbSize = (int)options.Number("thumbnail-size", 256);
+        int viewerRuns = (int)options.Number("viewer-runs", 5);
+        int viewerWarmup = (int)options.Number("viewer-warmup", 1);
+        double viewerSettle = options.Number("viewer-settle", 5);
+        double viewerTimeout = options.Number("viewer-timeout", 20);
         double timeoutSeconds = options.Number("timeout", 60);
         if (rounds < 1) throw new ToolException("--rounds must be at least 1.");
         if (iterations < 1) throw new ToolException("--iterations must be at least 1.");
         if (thumbRuns < 1) throw new ToolException("--thumbnail-runs must be at least 1.");
         if (thumbSize is < 1 or > 10000) throw new ToolException("--thumbnail-size must be from 1 to 10000 pixels.");
+        if (viewerRuns < 1) throw new ToolException("--viewer-runs must be at least 1.");
 
         var documents = await Documents.PrepareAsync();
         var docPaths = documents.Select(d => d.Path).ToList();
@@ -146,8 +201,16 @@ internal static class CiBenchCommand
             thumbnailComparisons = MeasureThumbnails(baseThumb, headThumb, documents, thumbRuns, thumbWarmup, thumbSize, TimeSpan.FromSeconds(timeoutSeconds));
         }
 
-        // 3. Binary sizes (zero-noise comparison).
-        var binarySizes = MeasureBinarySizes(baseExe, headExe, baseThumb, headThumb);
+        // 3. WinUI viewer startup + memory via opt-in in-app probe (optional, no screen capture required).
+        ViewerComparison? viewerComparison = null;
+        if (baseApp is not null && headApp is not null)
+        {
+            Console.WriteLine($"Running viewer startup probe: {documents.Count} documents, {viewerRuns} interleaved runs (after {viewerWarmup} warm-up).");
+            viewerComparison = MeasureViewer(baseApp, headApp, documents, viewerRuns, viewerWarmup, viewerSettle, viewerTimeout);
+        }
+
+        // 4. Binary sizes (zero-noise comparison).
+        var binarySizes = MeasureBinarySizes(baseExe, headExe, baseThumb, headThumb, baseApp, headApp);
 
         // Aggregate workload comparisons.
         var (stepComparisons, geoMeanRatio) = SummarizeWorkload(docPaths, samples["base"], samples["head"]);
@@ -172,6 +235,7 @@ internal static class CiBenchCommand
             Workload: stepComparisons,
             ProcessMemory: memoryComparison,
             Thumbnails: thumbnailComparisons,
+            Viewer: viewerComparison,
             BinarySizes: binarySizes);
 
         var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
@@ -190,11 +254,11 @@ internal static class CiBenchCommand
         Console.WriteLine($"Summary: {summaryPath}");
     }
 
-    private static string ResolveToolsExe(string path)
+    private static string ResolveExe(string path, string defaultExeName)
     {
         string full = Path.GetFullPath(path);
-        if (Directory.Exists(full)) full = Path.Combine(full, "Recto.Tools.exe");
-        if (!File.Exists(full)) throw new ToolException($"Can't find Recto.Tools.exe at {full}.");
+        if (Directory.Exists(full)) full = Path.Combine(full, defaultExeName);
+        if (!File.Exists(full)) throw new ToolException($"Can't find {defaultExeName} at {full}.");
         return full;
     }
 
@@ -303,9 +367,234 @@ internal static class CiBenchCommand
         }).ToList();
     }
 
-    private static List<FileSizeComparison> MeasureBinarySizes(string baseExe, string headExe, string? baseThumb, string? headThumb)
+    private static ViewerComparison MeasureViewer(
+        string baseExe, string headExe, List<BenchDocument> documents, int runs, int warmup, double settleSeconds, double timeoutSeconds)
+    {
+        string scratchRoot = Path.Combine(Path.GetTempPath(), $"recto-ci-viewer-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        string baseData = Path.Combine(scratchRoot, "base-data");
+        string headData = Path.Combine(scratchRoot, "head-data");
+        Directory.CreateDirectory(baseData);
+        Directory.CreateDirectory(headData);
+
+        var sides = new (string Key, string Exe, string DataDir)[]
+        {
+            ("base", baseExe, baseData),
+            ("head", headExe, headData),
+        };
+        var recorded = documents.ToDictionary(d => d.Id, _ => (Base: new List<ViewerProbeRun>(), Head: new List<ViewerProbeRun>()));
+        var skipError = new Dictionary<string, string?> { ["base"] = null, ["head"] = null };
+
+        Native.timeBeginPeriod(1);
+        try
+        {
+            for (int run = 1 - warmup; run <= runs; run++)
+            {
+                string label = run <= 0 ? "warmup" : $"run {run}/{runs}";
+                int turn = Math.Abs(run);
+                foreach (var doc in documents)
+                {
+                    for (int k = 0; k < sides.Length; k++)
+                    {
+                        var side = sides[(k + turn) % sides.Length];
+                        if (skipError[side.Key] is not null) continue;
+
+                        var result = RunViewerProbe(side.Exe, side.DataDir, scratchRoot, doc.Path, settleSeconds, timeoutSeconds, timeOnly: run <= 0);
+                        if (result.Error is not null)
+                        {
+                            Console.WriteLine($"  viewer {side.Key,-4}  {doc.Id,-6}  {label,-9}  {result.Error}");
+                            // If a build doesn't support RECTO_BENCH_OUT (e.g. older base) or WinUI can't initialize,
+                            // skip further viewer runs for that side rather than timing out repeatedly.
+                            if (run <= 0) skipError[side.Key] = result.Error;
+                        }
+                        else
+                        {
+                            string mem = result.MemoryMB is null ? "" : $"   mem {result.MemoryMB,5:N0} MB   peak {result.PeakMemoryMB,5:N0} MB";
+                            Console.WriteLine($"  viewer {side.Key,-4}  {doc.Id,-6}  {label,-9}  main {result.MainMs,5:N0} ms   window {result.WindowMs,5:N0} ms   page {result.PageMs,5:N0} ms{mem}");
+                        }
+
+                        if (run > 0)
+                        {
+                            if (side.Key == "base") recorded[doc.Id].Base.Add(result);
+                            else recorded[doc.Id].Head.Add(result);
+                        }
+                        Thread.Sleep(300);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Native.timeEndPeriod(1);
+            Files.DeleteDirectory(scratchRoot);
+        }
+
+        var docComparisons = documents.Select(doc =>
+        {
+            var bAll = recorded[doc.Id].Base;
+            var hAll = recorded[doc.Id].Head;
+            var bOk = bAll.Where(r => r.Error is null).ToList();
+            var hOk = hAll.Where(r => r.Error is null).ToList();
+            return new ViewerDocComparison(
+                Document: doc.Id,
+                DocumentName: doc.Name,
+                BaseSucceeded: bOk.Count,
+                BaseRuns: bAll.Count,
+                HeadSucceeded: hOk.Count,
+                HeadRuns: hAll.Count,
+                BaseMainMs: Summary.Median(bOk.Select(r => r.MainMs)),
+                HeadMainMs: Summary.Median(hOk.Select(r => r.MainMs)),
+                BaseWindowMs: Summary.Median(bOk.Select(r => r.WindowMs)),
+                HeadWindowMs: Summary.Median(hOk.Select(r => r.WindowMs)),
+                BasePageMs: Summary.Median(bOk.Select(r => r.PageMs)),
+                HeadPageMs: Summary.Median(hOk.Select(r => r.PageMs)),
+                BaseMemoryMB: Summary.Median(bOk.Select(r => r.MemoryMB)),
+                HeadMemoryMB: Summary.Median(hOk.Select(r => r.MemoryMB)),
+                BasePeakMemoryMB: Summary.Median(bOk.Select(r => r.PeakMemoryMB)),
+                HeadPeakMemoryMB: Summary.Median(hOk.Select(r => r.PeakMemoryMB)),
+                BaseCommitMB: Summary.Median(bOk.Select(r => r.CommitMB)),
+                HeadCommitMB: Summary.Median(hOk.Select(r => r.CommitMB)));
+        }).ToList();
+
+        return new ViewerComparison(runs, settleSeconds, skipError["base"], skipError["head"], docComparisons);
+    }
+
+    private static ViewerProbeRun RunViewerProbe(
+        string exe, string dataDir, string scratchRoot, string pdfPath, double settleSeconds, double timeoutSeconds, bool timeOnly)
+    {
+        string probePath = Path.Combine(scratchRoot, $"probe-{Guid.NewGuid():N}.json");
+        long launchFileTime = DateTime.UtcNow.ToFileTimeUtc() - TimeSpan.TicksPerSecond;
+        long launchQpc = Stopwatch.GetTimestamp();
+
+        var start = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Path.GetDirectoryName(exe)!,
+        };
+        start.ArgumentList.Add(pdfPath);
+        start.Environment["RECTO_DATA_FOLDER"] = dataDir;
+        start.Environment["RECTO_BENCH_OUT"] = probePath;
+        start.Environment["RECTO_BENCH_LAUNCH_QPC"] = launchQpc.ToString(CultureInfo.InvariantCulture);
+
+        Process? process = null;
+        try
+        {
+            process = Process.Start(start) ?? throw new InvalidOperationException("no process started");
+        }
+        catch (Exception e)
+        {
+            return new ViewerProbeRun(null, null, null, null, null, null, $"launch failed: {e.Message}");
+        }
+
+        var tree = new ProcessTree(process.Id, launchFileTime, ["Recto"]);
+        var memory = new MemorySampler();
+        double ElapsedMs() => Stopwatch.GetElapsedTime(launchQpc).TotalMilliseconds;
+
+        try
+        {
+            ProbePayload? payload = null;
+            double lastTree = double.MinValue, lastMem = double.MinValue;
+            while (ElapsedMs() < timeoutSeconds * 1000)
+            {
+                double now = ElapsedMs();
+                if (now - lastTree >= 100)
+                {
+                    tree.Update();
+                    lastTree = now;
+                }
+                if (now - lastMem >= 250)
+                {
+                    memory.Sample(tree);
+                    lastMem = now;
+                }
+
+                if (File.Exists(probePath))
+                {
+                    payload = JsonSerializer.Deserialize<ProbePayload>(File.ReadAllText(probePath), JsonCaseInsensitive);
+                    break;
+                }
+                if (process.HasExited)
+                {
+                    if (File.Exists(probePath))
+                    {
+                        payload = JsonSerializer.Deserialize<ProbePayload>(File.ReadAllText(probePath), JsonCaseInsensitive);
+                        break;
+                    }
+                    return new ViewerProbeRun(null, null, null, null, null, null, $"exited early (code {process.ExitCode})");
+                }
+                Thread.Sleep(5);
+            }
+
+            if (payload is null)
+                return new ViewerProbeRun(null, null, null, null, null, null, $"timed out after {timeoutSeconds:0.#} s waiting for startup probe");
+
+            if (timeOnly)
+                return new ViewerProbeRun(payload.MainMs, payload.WindowMs, payload.PageMs, null, null, null, null);
+
+            // Let sidebar thumbnails, text, and prefetching finish before reading settled memory (as Measurement.cs does).
+            const int SampleMs = 250, StableMs = 2000;
+            var recent = new Queue<ulong>();
+            double settleEnd = ElapsedMs() + settleSeconds * 1000;
+            MemoryTotals final;
+            while (true)
+            {
+                tree.Update();
+                final = memory.Sample(tree);
+                recent.Enqueue(final.PrivateWorkingSet);
+                if (recent.Count > StableMs / SampleMs + 1) recent.Dequeue();
+                bool stable = recent.Count > StableMs / SampleMs && recent.Max() - recent.Min() <= Math.Max(2UL << 20, recent.Max() / 50);
+                if (stable || ElapsedMs() >= settleEnd || process.HasExited) break;
+                Thread.Sleep(SampleMs);
+            }
+
+            const double MB = 1 << 20;
+            return new ViewerProbeRun(
+                payload.MainMs,
+                payload.WindowMs,
+                payload.PageMs,
+                final.PrivateWorkingSet / MB,
+                memory.PeakPrivateWorkingSet / MB,
+                final.Commit / MB,
+                null);
+        }
+        finally
+        {
+            StopProcessTree(process, tree);
+            process.Dispose();
+            try { if (File.Exists(probePath)) File.Delete(probePath); } catch (IOException) { }
+        }
+    }
+
+    private static void StopProcessTree(Process root, ProcessTree tree)
+    {
+        tree.Update();
+        try
+        {
+            if (!root.HasExited) root.Kill(entireProcessTree: true);
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+        }
+        foreach (int pid in tree.Pids)
+        {
+            if (pid == root.Id) continue;
+            try
+            {
+                using var child = Process.GetProcessById(pid);
+                if (!child.HasExited) child.Kill();
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+            }
+        }
+        try { root.WaitForExit(TimeSpan.FromSeconds(10)); } catch (Exception) { }
+    }
+
+    private static List<FileSizeComparison> MeasureBinarySizes(
+        string baseExe, string headExe, string? baseThumb, string? headThumb, string? baseApp, string? headApp)
     {
         var list = new List<FileSizeComparison>();
+        if (baseApp is not null && headApp is not null)
+            list.Add(new FileSizeComparison("Recto.exe", new FileInfo(baseApp).Length, new FileInfo(headApp).Length));
         if (baseThumb is not null && headThumb is not null)
             list.Add(new FileSizeComparison("Recto.Thumbnails.dll", new FileInfo(baseThumb).Length, new FileInfo(headThumb).Length));
 
@@ -385,7 +674,8 @@ internal static class CiBenchCommand
     {
         var sb = new StringBuilder();
         sb.AppendLine(CommentMarker);
-        sb.AppendLine($"## Headless Benchmark (`{results.BaseLabel}` vs `{results.HeadLabel}`)");
+        string title = results.Viewer is not null ? "CI Benchmark" : "Headless Benchmark";
+        sb.AppendLine($"## {title} (`{results.BaseLabel}` vs `{results.HeadLabel}`)");
         sb.AppendLine();
 
         // Compact overview table.
@@ -394,6 +684,13 @@ internal static class CiBenchCommand
         sb.AppendLine("| Benchmark | Base | Head | Delta |");
         sb.AppendLine("| --- | ---: | ---: | ---: |");
 
+        if (results.Viewer is { } viewer && viewer.Documents.Any(d => d.BasePageMs is not null || d.HeadPageMs is not null))
+        {
+            foreach (var v in viewer.Documents)
+                sb.AppendLine($"| Viewer page 1 · `{v.Document}` | {FormatMs(v.BasePageMs)} | {FormatMs(v.HeadPageMs)} | {FormatMsDelta(v.BasePageMs, v.HeadPageMs)} |");
+            foreach (var v in viewer.Documents)
+                sb.AppendLine($"| Viewer memory · `{v.Document}` | {FormatMB(v.BaseMemoryMB)} | {FormatMB(v.HeadMemoryMB)} | {FormatMBDelta(v.BaseMemoryMB, v.HeadMemoryMB)} |");
+        }
         foreach (var total in results.Workload.Where(s => s.Step == "total"))
         {
             string label = DocLabel(total.Document, documents);
@@ -407,7 +704,7 @@ internal static class CiBenchCommand
         if (results.Thumbnails is { Count: > 0 } thumbs)
         {
             foreach (var t in thumbs)
-                sb.AppendLine($"| Thumbnail ({results.ThumbnailSize} px) · {t.Document} | {FormatMs(t.BaseMs)} | {FormatMs(t.HeadMs)} | {FormatMsDelta(t.BaseMs, t.HeadMs)} |");
+                sb.AppendLine($"| Thumbnail ({results.ThumbnailSize} px) · `{t.Document}` | {FormatMs(t.BaseMs)} | {FormatMs(t.HeadMs)} | {FormatMsDelta(t.BaseMs, t.HeadMs)} |");
         }
         if (results.ProcessMemory.BasePeakWorkingSetMB is not null || results.ProcessMemory.HeadPeakWorkingSetMB is not null)
         {
@@ -415,6 +712,40 @@ internal static class CiBenchCommand
         }
         foreach (var f in results.BinarySizes)
             sb.AppendLine($"| Binary size · `{f.Name}` | {FormatBytes(f.BaseBytes)} | {FormatBytes(f.HeadBytes)} | {FormatBytesDelta(f.BaseBytes, f.HeadBytes)} |");
+
+        // Viewer startup & memory details.
+        if (results.Viewer is { } vDetails)
+        {
+            sb.AppendLine();
+            sb.AppendLine("<details>");
+            sb.AppendLine("<summary>Viewer startup &amp; memory details (in-app WinUI probe)</summary>");
+            sb.AppendLine();
+            if (vDetails.BaseError is not null)
+                sb.AppendLine($"> Note: `base` viewer probe skipped ({vDetails.BaseError}). This is expected when `base` predates `StartupProbe`.");
+            if (vDetails.HeadError is not null)
+                sb.AppendLine($"> Note: `head` viewer probe failed ({vDetails.HeadError}).");
+            if (vDetails.BaseError is not null || vDetails.HeadError is not null)
+                sb.AppendLine();
+
+            if (vDetails.Documents.Any(d => d.BasePageMs is not null || d.HeadPageMs is not null))
+            {
+                foreach (var d in vDetails.Documents)
+                {
+                    sb.AppendLine($"#### `{d.Document}` ({d.DocumentName})");
+                    sb.AppendLine();
+                    sb.AppendLine("| Metric | Base | Head | Delta |");
+                    sb.AppendLine("| --- | ---: | ---: | ---: |");
+                    sb.AppendLine($"| Launch → `Main` | {FormatMs(d.BaseMainMs)} | {FormatMs(d.HeadMainMs)} | {FormatMsDelta(d.BaseMainMs, d.HeadMainMs)} |");
+                    sb.AppendLine($"| Launch → first window frame | {FormatMs(d.BaseWindowMs)} | {FormatMs(d.HeadWindowMs)} | {FormatMsDelta(d.BaseWindowMs, d.HeadWindowMs)} |");
+                    sb.AppendLine($"| Launch → page 1 drawn | {FormatMs(d.BasePageMs)} | {FormatMs(d.HeadPageMs)} | {FormatMsDelta(d.BasePageMs, d.HeadPageMs)} |");
+                    sb.AppendLine($"| Settled private working set | {FormatMB(d.BaseMemoryMB)} | {FormatMB(d.HeadMemoryMB)} | {FormatMBDelta(d.BaseMemoryMB, d.HeadMemoryMB)} |");
+                    sb.AppendLine($"| Peak private working set | {FormatMB(d.BasePeakMemoryMB)} | {FormatMB(d.HeadPeakMemoryMB)} | {FormatMBDelta(d.BasePeakMemoryMB, d.HeadPeakMemoryMB)} |");
+                    sb.AppendLine($"| Commit (private bytes) | {FormatMB(d.BaseCommitMB)} | {FormatMB(d.HeadCommitMB)} | {FormatMBDelta(d.BaseCommitMB, d.HeadCommitMB)} |");
+                    sb.AppendLine();
+                }
+            }
+            sb.AppendLine("</details>");
+        }
 
         // Per-document workload breakdown.
         bool hasAlloc = results.Workload.Any(w => w.BaseAllocatedBytes is not null && w.HeadAllocatedBytes is not null);
@@ -499,9 +830,17 @@ internal static class CiBenchCommand
         }
 
         sb.AppendLine();
-        string thumbNote = results.ThumbnailRuns is { } tr ? $", {tr} thumbnail runs" : "";
+        var parts = new List<string>
+        {
+            $"{results.Rounds} workload rounds × {results.Iterations} iterations",
+        };
+        if (results.ThumbnailRuns is { } tr) parts.Add($"{tr} thumbnail runs");
+        if (results.Viewer is { } vr) parts.Add($"{vr.Runs} viewer runs");
+        string viewerNote = results.Viewer is not null
+            ? "Viewer timing uses the in-app WinUI probe (no screen capture; software/WARP rendering on CI runners)."
+            : "Headless only (viewer UI benchmark requires a desktop/DWM session).";
         sb.AppendLine(CultureInfo.InvariantCulture,
-            $"<sub>Runner: {results.Machine} · {results.Windows} · {results.Rounds} interleaved rounds × {results.Iterations} iterations{thumbNote}. Headless only (viewer UI benchmark requires a desktop/DWM session).</sub>");
+            $"<sub>Runner: {results.Machine} · {results.Windows} · {string.Join(", ", parts)}. {viewerNote}</sub>");
         return sb.ToString();
     }
 
