@@ -43,8 +43,8 @@
         <!--  Title bar, with room on the right for the caption buttons  -->
         <TitleBar
             x:Name="AppTitleBar"
-            Margin="0,0,138,0"
             Title="Recto"
+            Margin="0,0,138,0"
             BackRequested="OnTitleBarBackRequested"
             IsBackButtonVisible="False"
             IsPaneToggleButtonVisible="False"
