@@ -16,7 +16,7 @@ namespace Recto;
 /// way has Windows App SDK build a native title bar behind it, with caption buttons of its own, which holds up opening
 /// each window by 60–80 ms. Instead, the caption is taken off the window's frame (WM_NCCALCSIZE), the caption buttons
 /// are XAML, and <see cref="InputNonClientPointerSource"/> tells Windows where the window is dragged and resized from,
-/// and where its maximize button is, so that it shows Snap Layouts.
+/// and where its caption buttons are, so they work over modal dialogs and maximize shows Snap Layouts.
 /// </summary>
 internal sealed unsafe class CustomChrome
 {
@@ -26,11 +26,15 @@ internal sealed unsafe class CustomChrome
     private readonly FrameworkElement _captionButtons;
     private readonly Button _minimize, _maximize, _close;
     private readonly InputNonClientPointerSource _nonClient;
-    private readonly HashSet<FrameworkElement> _watched = [];
+    private readonly Dictionary<FrameworkElement, long> _watched = [];
+    private readonly UIElement? _pointerRoot;
+    private readonly PointerEventHandler _contentPointerMoved;
+    private readonly long _backVisibleToken, _paneToggleVisibleToken;
     private GCHandle _self;
-    private bool _hidden, _updateQueued, _detached;
-    private bool _maximizeHover, _maximizePressed, _trackingLeave;
-    private RectInt32[] _caption = [], _passthrough = [], _maximizeRect = [], _top = [];
+    private bool _hidden, _updateQueued, _detached, _inactive, _trackingLeave;
+    private bool? _maximized;
+    private Button? _hoveredButton, _pressedButton;
+    private RectInt32[] _caption = [], _passthrough = [], _minimizeRect = [], _maximizeRect = [], _closeRect = [], _top = [];
 
     /// <param name="titleBar">The bar the window is dragged by; anything clickable in it stays clickable.</param>
     /// <param name="captionButtons">The panel holding <paramref name="minimize"/>, <paramref name="maximize"/> and <paramref name="close"/>.</param>
@@ -44,8 +48,8 @@ internal sealed unsafe class CustomChrome
         _close = close;
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
 
+        // Pointer input on the caption buttons goes to the window (see OnCaptionMessage); Click stays wired for UI Automation.
         _minimize.Click += OnMinimizeClick;
-        // Pointer input on the maximize button goes to the window (see OnMaximizeMessage); this is for UI Automation.
         _maximize.Click += OnMaximizeClick;
         _close.Click += OnCloseClick;
 
@@ -60,9 +64,21 @@ internal sealed unsafe class CustomChrome
         window.Activated += OnActivated;
         titleBar.ActualThemeChanged += OnActualThemeChanged;
         titleBar.Loaded += OnTitleBarLoaded;
-        // Moving from the maximize button onto the content, which Windows doesn't count as leaving it.
-        captionButtons.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnContentPointerMoved), true);
-        titleBar.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnContentPointerMoved), true);
+        if (titleBar is TitleBar)
+        {
+            // Back and pane-toggle buttons are lazily loaded in TitleBar's template, so showing them may not resize any watched element.
+            _backVisibleToken = titleBar.RegisterPropertyChangedCallback(TitleBar.IsBackButtonVisibleProperty, OnTitleBarPropertyChanged);
+            _paneToggleVisibleToken = titleBar.RegisterPropertyChangedCallback(TitleBar.IsPaneToggleButtonVisibleProperty, OnTitleBarPropertyChanged);
+        }
+        // Moving from a caption button onto client content, which Windows doesn't always report as WM_NCMOUSELEAVE.
+        _contentPointerMoved = OnContentPointerMoved;
+        _pointerRoot = window.Content as UIElement;
+        if (_pointerRoot is not null) _pointerRoot.AddHandler(UIElement.PointerMovedEvent, _contentPointerMoved, true);
+        else
+        {
+            captionButtons.AddHandler(UIElement.PointerMovedEvent, _contentPointerMoved, true);
+            titleBar.AddHandler(UIElement.PointerMovedEvent, _contentPointerMoved, true);
+        }
         UpdateMaximized();
     }
 
@@ -71,11 +87,31 @@ internal sealed unsafe class CustomChrome
     {
         if (_detached) return;
         _detached = true;
+        _minimize.Click -= OnMinimizeClick;
+        _maximize.Click -= OnMaximizeClick;
+        _close.Click -= OnCloseClick;
         _nonClient.PointerExited -= OnNonClientPointerExited;
         _window.AppWindow.Changed -= OnAppWindowChanged;
         _window.Activated -= OnActivated;
+        _titleBar.ActualThemeChanged -= OnActualThemeChanged;
+        _titleBar.Loaded -= OnTitleBarLoaded;
+        if (_titleBar is TitleBar)
+        {
+            _titleBar.UnregisterPropertyChangedCallback(TitleBar.IsBackButtonVisibleProperty, _backVisibleToken);
+            _titleBar.UnregisterPropertyChangedCallback(TitleBar.IsPaneToggleButtonVisibleProperty, _paneToggleVisibleToken);
+        }
+        if (_pointerRoot is not null) _pointerRoot.RemoveHandler(UIElement.PointerMovedEvent, _contentPointerMoved);
+        else
+        {
+            _captionButtons.RemoveHandler(UIElement.PointerMovedEvent, _contentPointerMoved);
+            _titleBar.RemoveHandler(UIElement.PointerMovedEvent, _contentPointerMoved);
+        }
         if (_titleBar.XamlRoot is { } root) root.Changed -= OnXamlRootChanged;
-        foreach (var element in _watched) element.SizeChanged -= OnTitleBarSizeChanged;
+        foreach (var (element, token) in _watched)
+        {
+            element.SizeChanged -= OnTitleBarSizeChanged;
+            element.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, token);
+        }
         _watched.Clear();
     }
 
@@ -84,6 +120,7 @@ internal sealed unsafe class CustomChrome
     {
         _hidden = hidden;
         _captionButtons.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
+        if (hidden) SetCaptionState(null, null);
         QueueUpdate();
     }
 
@@ -96,16 +133,37 @@ internal sealed unsafe class CustomChrome
 
     private bool IsMaximized => _window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized };
 
-    private void OnMinimizeClick(object sender, RoutedEventArgs e) => (_window.AppWindow.Presenter as OverlappedPresenter)?.Minimize();
+    private void OnMinimizeClick(object sender, RoutedEventArgs e) => Minimize();
 
     private void OnMaximizeClick(object sender, RoutedEventArgs e) => ToggleMaximized();
 
+    private void OnCloseClick(object sender, RoutedEventArgs e) => CloseWindow();
+
+    private void Minimize() => (_window.AppWindow.Presenter as OverlappedPresenter)?.Minimize();
+
+    private void ToggleMaximized()
+    {
+        if (_window.AppWindow.Presenter is not OverlappedPresenter presenter) return;
+        if (presenter.State == OverlappedPresenterState.Maximized) presenter.Restore();
+        else presenter.Maximize();
+    }
+
     // As Windows' own close button does, so the window can still ask about unsaved changes.
-    private void OnCloseClick(object sender, RoutedEventArgs e) => PostMessageW(_hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
+    private void CloseWindow() => PostMessageW(_hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
 
     private void OnNonClientPointerExited(InputNonClientPointerSource sender, NonClientPointerEventArgs e)
     {
-        if (e.RegionKind == NonClientRegionKind.Maximize) SetMaximizeState(false, false);
+        var button = e.RegionKind switch
+        {
+            NonClientRegionKind.Minimize => _minimize,
+            NonClientRegionKind.Maximize => _maximize,
+            NonClientRegionKind.Close => _close,
+            _ => null,
+        };
+        if (button is not null && (_hoveredButton == button || _pressedButton == button))
+        {
+            SetCaptionState(_hoveredButton == button ? null : _hoveredButton, _pressedButton == button ? null : _pressedButton);
+        }
     }
 
     private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs e)
@@ -115,8 +173,11 @@ internal sealed unsafe class CustomChrome
 
     private void OnActivated(object sender, WindowActivatedEventArgs e)
     {
-        string state = e.WindowActivationState == WindowActivationState.Deactivated ? "Inactive" : "Active";
-        foreach (var button in new[] { _minimize, _maximize, _close }) VisualStateManager.GoToState(button, state, false);
+        _inactive = e.WindowActivationState == WindowActivationState.Deactivated;
+        if (_inactive) SetCaptionState(null, null);
+        UpdateActivationState(_minimize);
+        UpdateActivationState(_maximize);
+        UpdateActivationState(_close);
     }
 
     private void OnActualThemeChanged(FrameworkElement sender, object args) => UpdateTheme();
@@ -135,13 +196,19 @@ internal sealed unsafe class CustomChrome
 
     private void OnTitleBarSizeChanged(object sender, SizeChangedEventArgs e) => QueueUpdate();
 
-    private void OnContentPointerMoved(object sender, PointerRoutedEventArgs e) => SetMaximizeState(false, false);
+    private void OnTitleBarPropertyChanged(DependencyObject sender, DependencyProperty dp) => QueueUpdate();
+
+    private void OnContentPointerMoved(object sender, PointerRoutedEventArgs e) => SetCaptionState(null, null);
 
     private void UpdateMaximized()
     {
         bool maximized = IsMaximized;
-        ((FontIcon)_maximize.Content).Glyph = maximized ? "" : "";
-        AutomationProperties.SetName(_maximize, Strings.Get(maximized ? "CaptionRestore" : "CaptionMaximize"));
+        if (_maximized != maximized)
+        {
+            _maximized = maximized;
+            ((FontIcon)_maximize.Content).Glyph = maximized ? "\uE923" : "\uE922";
+            AutomationProperties.SetName(_maximize, Strings.Get(maximized ? "CaptionRestore" : "CaptionMaximize"));
+        }
         QueueUpdate();
     }
 
@@ -161,8 +228,7 @@ internal sealed unsafe class CustomChrome
     {
         if (_detached || _titleBar.XamlRoot is not { } root) return;
         double scale = root.RasterizationScale;
-        // Something in the title bar shown or hidden, resized or moved changes the size of something in it, which is
-        // watched; anything new in it is watched from now on.
+        // Watch everything in the title bar for size and visibility changes; anything newly realized is watched from now on.
         Watch(_titleBar);
         var passthrough = new List<RectInt32>();
         Walk(_titleBar, !_hidden, scale, passthrough);
@@ -170,17 +236,22 @@ internal sealed unsafe class CustomChrome
         {
             Set(NonClientRegionKind.Caption, ref _caption, []);
             Set(NonClientRegionKind.Passthrough, ref _passthrough, []);
+            Set(NonClientRegionKind.Minimize, ref _minimizeRect, []);
             Set(NonClientRegionKind.Maximize, ref _maximizeRect, []);
+            Set(NonClientRegionKind.Close, ref _closeRect, []);
             Set(NonClientRegionKind.TopBorder, ref _top, []);
             return;
         }
-        Set(NonClientRegionKind.Caption, ref _caption, [Bounds(_titleBar, scale)]);
+        Set(NonClientRegionKind.Caption, ref _caption, NonEmpty(Bounds(_titleBar, scale)));
         Set(NonClientRegionKind.Passthrough, ref _passthrough, [.. passthrough]);
-        Set(NonClientRegionKind.Maximize, ref _maximizeRect, [Bounds(_maximize, scale)]);
+        Set(NonClientRegionKind.Minimize, ref _minimizeRect, NonEmpty(Bounds(_minimize, scale)));
+        Set(NonClientRegionKind.Maximize, ref _maximizeRect, NonEmpty(Bounds(_maximize, scale)));
+        Set(NonClientRegionKind.Close, ref _closeRect, NonEmpty(Bounds(_close, scale)));
         // Resizing from the top edge, which is in the content now: not over the caption buttons, which go up to the
         // edge as Windows' own do, nor when maximized, where there's nothing to resize.
         int border = GetSystemMetricsForDpi(SM_CYSIZEFRAME, GetDpiForWindow(_hwnd));
-        Set(NonClientRegionKind.TopBorder, ref _top, IsMaximized ? [] : [new RectInt32(0, 0, Bounds(_captionButtons, scale).X, border)]);
+        int topWidth = Bounds(_captionButtons, scale).X;
+        Set(NonClientRegionKind.TopBorder, ref _top, IsMaximized || topWidth <= 0 || border <= 0 ? [] : [new RectInt32(0, 0, topWidth, border)]);
     }
 
     private void Set(NonClientRegionKind kind, ref RectInt32[] current, RectInt32[] rects)
@@ -190,9 +261,13 @@ internal sealed unsafe class CustomChrome
         _nonClient.SetRegionRects(kind, rects);
     }
 
+    private static RectInt32[] NonEmpty(RectInt32 rect) => rect is { Width: > 0, Height: > 0 } ? [rect] : [];
+
     private void Watch(FrameworkElement element)
     {
-        if (_watched.Add(element)) element.SizeChanged += OnTitleBarSizeChanged;
+        if (_watched.ContainsKey(element)) return;
+        element.SizeChanged += OnTitleBarSizeChanged;
+        _watched[element] = element.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnTitleBarPropertyChanged);
     }
 
     /// <summary>Watches what's in <paramref name="parent"/>, and collects where the controls in it that are shown are.</summary>
@@ -206,7 +281,11 @@ internal sealed unsafe class CustomChrome
             bool visible = shown && child.Visibility == Visibility.Visible;
             if (child is ButtonBase or TextBox or AutoSuggestBox)
             {
-                if (visible && child.ActualWidth > 0) clickable.Add(Bounds(child, scale));
+                if (visible && child.ActualWidth > 0 && child.ActualHeight > 0)
+                {
+                    var rect = Bounds(child, scale);
+                    if (rect is { Width: > 0, Height: > 0 }) clickable.Add(rect);
+                }
             }
             else Walk(child, visible, scale, clickable);
         }
@@ -219,31 +298,59 @@ internal sealed unsafe class CustomChrome
         return new RectInt32(x, y, (int)Math.Round(rect.Right * scale) - x, (int)Math.Round(rect.Bottom * scale) - y);
     }
 
-    private void SetMaximizeState(bool hover, bool pressed)
+    private Button? CaptionButtonFor(nuint hitTest) => hitTest switch
     {
-        if (_maximizeHover == hover && _maximizePressed == pressed) return;
-        _maximizeHover = hover;
-        _maximizePressed = pressed;
-        VisualStateManager.GoToState(_maximize, pressed ? "Pressed" : hover ? "PointerOver" : "Normal", false);
+        HTMINBUTTON => _minimize,
+        HTMAXBUTTON => _maximize,
+        HTCLOSE => _close,
+        _ => null,
+    };
+
+    private void SetCaptionState(Button? hover, Button? pressed)
+    {
+        if (_hoveredButton == hover && _pressedButton == pressed) return;
+        var oldHover = _hoveredButton;
+        var oldPressed = _pressedButton;
+        _hoveredButton = hover;
+        _pressedButton = pressed;
+        UpdateButtonState(_minimize, oldHover, oldPressed);
+        UpdateButtonState(_maximize, oldHover, oldPressed);
+        UpdateButtonState(_close, oldHover, oldPressed);
     }
 
-    private void ToggleMaximized()
+    private void UpdateButtonState(Button button, Button? oldHover, Button? oldPressed)
     {
-        if (_window.AppWindow.Presenter is not OverlappedPresenter presenter) return;
-        if (presenter.State == OverlappedPresenterState.Maximized) presenter.Restore();
-        else presenter.Maximize();
+        string oldState = oldPressed == button ? "Pressed" : oldHover == button ? "PointerOver" : "Normal";
+        string newState = _pressedButton == button ? "Pressed" : _hoveredButton == button ? "PointerOver" : "Normal";
+        if (oldState == newState) return;
+        VisualStateManager.GoToState(button, newState, false);
+        UpdateActivationState(button);
+    }
+
+    private void UpdateActivationState(Button button)
+    {
+        // Hovering or pressing a caption button on an inactive window brings its glyph to full opacity, as Windows does.
+        bool active = !_inactive || _hoveredButton == button || _pressedButton == button;
+        VisualStateManager.GoToState(button, active ? "Active" : "Inactive", false);
+    }
+
+    private void InvokeCaptionButton(Button button)
+    {
+        if (button == _minimize) Minimize();
+        else if (button == _maximize) ToggleMaximized();
+        else if (button == _close) CloseWindow();
     }
 
     /// <summary>
-    /// Pointer input on the maximize button, which Windows sends to the window as it's in the non-client area. Returns
-    /// whether it's been handled, which keeps Windows from tracking a click on a maximize button of its own.
+    /// Pointer input on a caption button, which Windows sends to the window as it's in the non-client area. Returns
+    /// whether it's been handled, which keeps Windows from tracking a click on a caption button of its own.
     /// </summary>
-    private bool OnMaximizeMessage(uint msg)
+    private bool OnCaptionMessage(Button button, uint msg)
     {
         switch (msg)
         {
             case WM_NCMOUSEMOVE or WM_NCPOINTERUPDATE:
-                SetMaximizeState(true, _maximizePressed);
+                SetCaptionState(button, _pressedButton == button ? button : null);
                 if (!_trackingLeave)
                 {
                     var track = new TRACKMOUSEEVENT { cbSize = (uint)sizeof(TRACKMOUSEEVENT), dwFlags = TME_LEAVE | TME_NONCLIENT, hwndTrack = _hwnd };
@@ -251,12 +358,13 @@ internal sealed unsafe class CustomChrome
                 }
                 return false;
             case WM_NCLBUTTONDOWN or WM_NCLBUTTONDBLCLK or WM_NCPOINTERDOWN:
-                SetMaximizeState(true, true);
+                SetCaptionState(button, button);
                 return true;
             case WM_NCLBUTTONUP or WM_NCPOINTERUP:
-                bool click = _maximizePressed;
-                SetMaximizeState(true, false);
-                if (click) ToggleMaximized();
+                bool click = _pressedButton == button;
+                // Clear hover on click (the window is about to minimize, resize or close) and on touch/pen lift.
+                SetCaptionState(click || msg == WM_NCPOINTERUP ? null : button, null);
+                if (click) InvokeCaptionButton(button);
                 return true;
         }
         return false;
@@ -270,6 +378,7 @@ internal sealed unsafe class CustomChrome
         {
             case WM_NCCALCSIZE when wParam != 0:
             {
+                if (chrome is { _hidden: true }) break;
                 // The frame Windows would have, without its caption: the content goes up to the top of the window.
                 var rect = (RECT*)lParam;
                 int top = rect->Top, left = rect->Left;
@@ -280,23 +389,29 @@ internal sealed unsafe class CustomChrome
                 {
                     // A maximized window hangs over the screen's edges by its border, which would cut off the content.
                     rect->Top = top + (rect->Left - left);
-                    LeaveRoomForAutoHideTaskbars(hwnd, rect);
+                    LeaveRoomForAutoHideTaskbars(rect);
                 }
                 return result;
             }
             case WM_NCMOUSEMOVE or WM_NCLBUTTONDOWN or WM_NCLBUTTONDBLCLK or WM_NCLBUTTONUP:
-                if (chrome is not null && wParam == HTMAXBUTTON) { if (chrome.OnMaximizeMessage(msg)) return 0; }
-                else chrome?.SetMaximizeState(false, false);
+                if (chrome is { _detached: false })
+                {
+                    if (chrome.CaptionButtonFor(wParam) is { } button) { if (chrome.OnCaptionMessage(button, msg)) return 0; }
+                    else chrome.SetCaptionState(null, null);
+                }
                 break;
             case WM_NCPOINTERUPDATE or WM_NCPOINTERDOWN or WM_NCPOINTERUP:
-                if (chrome is not null && (wParam >> 16 & 0xFFFF) == HTMAXBUTTON) { if (chrome.OnMaximizeMessage(msg)) return 0; }
-                else chrome?.SetMaximizeState(false, false);
+                if (chrome is { _detached: false })
+                {
+                    if (chrome.CaptionButtonFor(wParam >> 16 & 0xFFFF) is { } button) { if (chrome.OnCaptionMessage(button, msg)) return 0; }
+                    else chrome.SetCaptionState(null, null);
+                }
                 break;
             case WM_NCMOUSELEAVE:
-                if (chrome is not null)
+                if (chrome is { _detached: false })
                 {
                     chrome._trackingLeave = false;
-                    chrome.SetMaximizeState(false, false);
+                    chrome.SetCaptionState(null, null);
                 }
                 break;
             case WM_NCDESTROY:
@@ -311,13 +426,13 @@ internal sealed unsafe class CustomChrome
     /// A maximized window covering the whole screen keeps a taskbar that hides itself from showing again, as that
     /// takes the pointer reaching the screen's edge over it. So it leaves a sliver of the screen free on that edge.
     /// </summary>
-    private static void LeaveRoomForAutoHideTaskbars(IntPtr hwnd, RECT* rect)
+    private static void LeaveRoomForAutoHideTaskbars(RECT* rect)
     {
         // Asking for the bar on an edge also finds a taskbar that doesn't hide itself.
         var state = new APPBARDATA { cbSize = (uint)sizeof(APPBARDATA) };
         if ((SHAppBarMessage(ABM_GETSTATE, ref state) & ABS_AUTOHIDE) == 0) return;
         var info = new MONITORINFO { cbSize = (uint)sizeof(MONITORINFO) };
-        if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), ref info)) return;
+        if (!GetMonitorInfoW(MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST), ref info)) return;
         for (uint edge = ABE_LEFT; edge <= ABE_BOTTOM; edge++)
         {
             var bar = new APPBARDATA { cbSize = (uint)sizeof(APPBARDATA), uEdge = edge, rc = info.rcMonitor };
@@ -336,7 +451,7 @@ internal sealed unsafe class CustomChrome
     private const uint WM_NCDESTROY = 0x82, WM_NCCALCSIZE = 0x83, WM_NCMOUSEMOVE = 0xA0, WM_NCLBUTTONDOWN = 0xA1, WM_NCLBUTTONUP = 0xA2,
         WM_NCLBUTTONDBLCLK = 0xA3, WM_SYSCOMMAND = 0x112, WM_NCPOINTERUPDATE = 0x241, WM_NCPOINTERDOWN = 0x242, WM_NCPOINTERUP = 0x243,
         WM_NCMOUSELEAVE = 0x2A2;
-    private const nuint HTMAXBUTTON = 9, SC_CLOSE = 0xF060;
+    private const nuint HTMINBUTTON = 8, HTMAXBUTTON = 9, HTCLOSE = 20, SC_CLOSE = 0xF060;
     private const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
     private const uint TME_LEAVE = 0x2, TME_NONCLIENT = 0x10;
     private const nuint ABS_AUTOHIDE = 1;
@@ -364,7 +479,7 @@ internal sealed unsafe class CustomChrome
     [DllImport("user32.dll")] private static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT track);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern int GetSystemMetricsForDpi(int index, uint dpi);
-    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromRect(RECT* rect, uint flags);
     [DllImport("user32.dll")] private static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFO info);
     [DllImport("shell32.dll")] private static extern nuint SHAppBarMessage(uint message, ref APPBARDATA data);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, void* value, int size);
