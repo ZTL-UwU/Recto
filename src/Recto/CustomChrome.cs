@@ -198,7 +198,29 @@ internal sealed unsafe class CustomChrome
 
     private void OnTitleBarPropertyChanged(DependencyObject sender, DependencyProperty dp) => QueueUpdate();
 
-    private void OnContentPointerMoved(object sender, PointerRoutedEventArgs e) => SetCaptionState(null, null);
+    private void OnContentPointerMoved(object sender, PointerRoutedEventArgs e) => ClearCaptionStateIfLeft();
+
+    /// <summary>
+    /// Clears hover and press once the pointer is off the caption button. XAML also gets pointer moves over the caption
+    /// buttons, and WM_NCMOUSELEAVE comes right after each move over them, as the pointer is over XAML's input window
+    /// rather than this one, so neither means the pointer left.
+    /// </summary>
+    private void ClearCaptionStateIfLeft()
+    {
+        if (_hoveredButton is { } button && IsCursorOver(button)) return;
+        SetCaptionState(null, null);
+    }
+
+    private bool IsCursorOver(Button button)
+    {
+        var rects = button == _minimize ? _minimizeRect : button == _maximize ? _maximizeRect : _closeRect;
+        if (!GetCursorPos(out var point) || !ScreenToClient(_hwnd, ref point)) return false;
+        foreach (var rect in rects)
+        {
+            if (point.X >= rect.X && point.X < rect.X + rect.Width && point.Y >= rect.Y && point.Y < rect.Y + rect.Height) return true;
+        }
+        return false;
+    }
 
     private void UpdateMaximized()
     {
@@ -411,7 +433,7 @@ internal sealed unsafe class CustomChrome
                 if (chrome is { _detached: false })
                 {
                     chrome._trackingLeave = false;
-                    chrome.SetCaptionState(null, null);
+                    chrome.ClearCaptionStateIfLeft();
                 }
                 break;
             case WM_NCDESTROY:
@@ -462,6 +484,9 @@ internal sealed unsafe class CustomChrome
     private struct RECT { public int Left, Top, Right, Bottom; }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct TRACKMOUSEEVENT { public uint cbSize, dwFlags; public IntPtr hwndTrack; public uint dwHoverTime; }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -477,6 +502,8 @@ internal sealed unsafe class CustomChrome
     [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool PostMessageW(IntPtr hwnd, uint msg, nuint wParam, nint lParam);
     [DllImport("user32.dll")] private static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT track);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT point);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr hwnd, ref POINT point);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern int GetSystemMetricsForDpi(int index, uint dpi);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromRect(RECT* rect, uint flags);
