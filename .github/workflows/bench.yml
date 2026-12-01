@@ -1,0 +1,136 @@
+name: Benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - '!src/Recto/Strings/**'
+      - '!src/Recto/Assets/**'
+      - 'build/**'
+      - 'tools/Recto.Tools/**'
+      - '.github/workflows/bench.yml'
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Git ref to compare against (default: main)"
+        required: false
+        default: "main"
+      rounds:
+        description: "Interleaved workload rounds per build"
+        required: false
+        default: "5"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: bench-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Checkout base
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha || inputs.base_ref || 'main' }}
+          path: _base
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build base (tools and thumbnail handler)
+        working-directory: _base
+        shell: pwsh
+        run: |
+          dotnet build tools/Recto.Tools/Recto.Tools.csproj -c Release -o out/ci-bench-builds/tools
+          if ($LASTEXITCODE) { throw "Base Recto.Tools build failed" }
+          dotnet publish src/Recto.Thumbnails/Recto.Thumbnails.csproj -c Release -r win-x64 -o out/ci-bench-builds/thumbnails
+          if ($LASTEXITCODE) { throw "Base Recto.Thumbnails publish failed" }
+          Copy-Item out/ci-bench-builds/tools/pdfium.dll out/ci-bench-builds/thumbnails/pdfium.dll -Force
+
+      - name: Build head (tools and thumbnail handler)
+        shell: pwsh
+        run: |
+          dotnet build tools/Recto.Tools/Recto.Tools.csproj -c Release -o out/ci-bench-builds/head/tools
+          if ($LASTEXITCODE) { throw "Head Recto.Tools build failed" }
+          dotnet publish src/Recto.Thumbnails/Recto.Thumbnails.csproj -c Release -r win-x64 -o out/ci-bench-builds/head/thumbnails
+          if ($LASTEXITCODE) { throw "Head Recto.Thumbnails publish failed" }
+          Copy-Item out/ci-bench-builds/head/tools/pdfium.dll out/ci-bench-builds/head/thumbnails/pdfium.dll -Force
+
+      # Headless only: GitHub-hosted Windows runners have no interactive desktop/DWM session for the viewer benchmark.
+      - name: Run headless paired benchmark
+        shell: pwsh
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref || inputs.base_ref || 'main' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_PREFIX: ${{ github.event_name == 'pull_request' && 'pr' || github.ref_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          ROUNDS: ${{ inputs.rounds || '5' }}
+        run: |
+          $baseSha = if ($env:BASE_SHA) { $env:BASE_SHA.Substring(0, 7) } else { (git -C _base rev-parse --short=7 HEAD).Trim() }
+          $headSha = $env:HEAD_SHA.Substring(0, 7)
+          $baseLabel = "$($env:BASE_REF)@$baseSha"
+          $headLabel = "$($env:HEAD_PREFIX)@$headSha"
+
+          & out/ci-bench-builds/head/tools/Recto.Tools.exe ci-bench `
+            --base "_base/out/ci-bench-builds/tools" `
+            --head "out/ci-bench-builds/head/tools" `
+            --base-thumbnail "_base/out/ci-bench-builds/thumbnails/Recto.Thumbnails.dll" `
+            --head-thumbnail "out/ci-bench-builds/head/thumbnails/Recto.Thumbnails.dll" `
+            --base-label $baseLabel `
+            --head-label $headLabel `
+            --rounds $env:ROUNDS `
+            --iterations 2 `
+            --thumbnail-runs 5 `
+            --out "out/ci-bench/run"
+          if ($LASTEXITCODE) { throw "ci-bench failed with exit code $LASTEXITCODE" }
+
+          Get-Content -Path "out/ci-bench/run/summary.md" -Raw -Encoding UTF8 |
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8
+
+      - name: Post or update PR comment
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $pr = $env:PR_NUMBER
+          $marker = '<!-- recto-ci-bench -->'
+
+          $existing = gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" `
+            --jq ".[] | select(.body | contains(\"$marker\")) | .id" | Select-Object -First 1
+
+          $payloadPath = "out/ci-bench/comment.json"
+          @{ body = (Get-Content -Path "out/ci-bench/run/summary.md" -Raw -Encoding UTF8) } |
+            ConvertTo-Json -Depth 2 |
+            Set-Content -Path $payloadPath -Encoding UTF8
+
+          if ($existing) {
+            gh api --method PATCH "repos/$repo/issues/comments/$existing" --input $payloadPath | Out-Null
+            if ($LASTEXITCODE) { throw "Failed to update PR comment #$existing" }
+            Write-Host "Updated PR comment #$existing."
+          }
+          else {
+            gh api --method POST "repos/$repo/issues/$pr/comments" --input $payloadPath | Out-Null
+            if ($LASTEXITCODE) { throw "Failed to create PR comment on #$pr" }
+            Write-Host "Created new PR comment on #$pr."
+          }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ci-bench-results
+          path: out/ci-bench/run/

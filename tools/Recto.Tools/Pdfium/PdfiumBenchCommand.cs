@@ -13,7 +13,7 @@ namespace Recto.Tools.Pdfium;
 /// </summary>
 internal static class PdfiumBenchCommand
 {
-    private sealed record Sample(string Document, string Step, double Milliseconds);
+    private sealed record Sample(string Document, string Step, double Milliseconds, long? AllocatedBytes = null);
 
     public static async Task RunAsync(Options options)
     {
@@ -100,9 +100,12 @@ internal static class PdfiumBenchCommand
                     using var session = new Workload.Session(path, temp);
                     foreach (var (step, run) in Workload.Steps)
                     {
+                        long allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
                         var sw = Stopwatch.StartNew();
                         await run(session);
-                        if (it > 0) Console.WriteLine(JsonSerializer.Serialize(new Sample(Path.GetFileName(path), step, sw.Elapsed.TotalMilliseconds)));
+                        double elapsedMs = sw.Elapsed.TotalMilliseconds;
+                        long allocatedBytes = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
+                        if (it > 0) Console.WriteLine(JsonSerializer.Serialize(new Sample(Path.GetFileName(path), step, elapsedMs, allocatedBytes)));
                     }
                 }
             }

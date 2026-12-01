@@ -14,7 +14,7 @@ internal sealed record Handler(string Name, string Dll, Guid Clsid, string? Vers
     public static readonly string[] All = ["Recto", "Acrobat", "Sumatra", "PowerToys"];
 
     /// <summary>ThumbnailProvider.Clsid in src/Recto.Thumbnails.</summary>
-    private static readonly Guid RectoClsid = new("54e57302-4f85-47eb-8be3-76ee7e671857");
+    public static readonly Guid RectoClsid = new("54e57302-4f85-47eb-8be3-76ee7e671857");
 
     /// <summary>CLSID_PdfThumbnailProvider in PowerToys' src/modules/previewpane/FileExplorerDllExporter/dllmain.cpp.</summary>
     private static readonly Guid PowerToysClsid = new("d8bb9942-93bd-412d-87e4-33fab214dc1a");
