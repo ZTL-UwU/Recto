@@ -113,6 +113,24 @@
   <data name="CloseItem.Text" xml:space="preserve">
     <value>关闭文档</value>
   </data>
+  <data name="WindowMinimizeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>最小化</value>
+  </data>
+  <data name="WindowMinimizeButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>最小化</value>
+  </data>
+  <data name="WindowCloseButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>关闭</value>
+  </data>
+  <data name="WindowCloseButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>关闭</value>
+  </data>
+  <data name="CaptionMaximize" xml:space="preserve">
+    <value>最大化</value>
+  </data>
+  <data name="CaptionRestore" xml:space="preserve">
+    <value>向下还原</value>
+  </data>
   <data name="StartTitle.Text" xml:space="preserve">
     <value>打开文档</value>
   </data>

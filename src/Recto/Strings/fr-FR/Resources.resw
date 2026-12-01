@@ -112,6 +112,24 @@
   <data name="CloseItem.Text" xml:space="preserve">
     <value>Fermer le document</value>
   </data>
+  <data name="WindowMinimizeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Réduire</value>
+  </data>
+  <data name="WindowMinimizeButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Réduire</value>
+  </data>
+  <data name="WindowCloseButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Fermer</value>
+  </data>
+  <data name="WindowCloseButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Fermer</value>
+  </data>
+  <data name="CaptionMaximize" xml:space="preserve">
+    <value>Agrandir</value>
+  </data>
+  <data name="CaptionRestore" xml:space="preserve">
+    <value>Niveau inférieur</value>
+  </data>
   <data name="StartTitle.Text" xml:space="preserve">
     <value>Ouvrir un document</value>
   </data>

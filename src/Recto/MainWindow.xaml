@@ -40,10 +40,11 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!--  Title bar  -->
+        <!--  Title bar, with room on the right for the caption buttons  -->
         <TitleBar
             x:Name="AppTitleBar"
             Title="Recto"
+            Margin="0,0,138,0"
             BackRequested="OnTitleBarBackRequested"
             IsBackButtonVisible="False"
             IsPaneToggleButtonVisible="False"
@@ -271,6 +272,51 @@
                 </StackPanel>
             </TitleBar.RightHeader>
         </TitleBar>
+
+        <!--  Minimize, maximize and close. Recto draws them instead of Windows, see CustomChrome  -->
+        <StackPanel
+            x:Name="CaptionButtons"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Top"
+            Orientation="Horizontal">
+            <Button
+                x:Name="WindowMinimizeButton"
+                x:Uid="WindowMinimizeButton"
+                Style="{StaticResource CaptionButtonStyle}">
+                <FontIcon FontSize="10" Glyph="&#xE921;" />
+            </Button>
+            <!--  Its name changes with the window's state, so it's set in code  -->
+            <Button x:Name="WindowMaximizeButton" Style="{StaticResource CaptionButtonStyle}">
+                <FontIcon FontSize="10" Glyph="&#xE922;" />
+            </Button>
+            <Button
+                x:Name="WindowCloseButton"
+                x:Uid="WindowCloseButton"
+                Style="{StaticResource CaptionButtonStyle}">
+                <!--  Red when the pointer is over it, as Windows' own, except in high contrast  -->
+                <Button.Resources>
+                    <ResourceDictionary>
+                        <ResourceDictionary.ThemeDictionaries>
+                            <ResourceDictionary x:Key="Default">
+                                <SolidColorBrush x:Key="CaptionButtonBackgroundPointerOver" Color="#C42B1C" />
+                                <SolidColorBrush x:Key="CaptionButtonBackgroundPressed" Color="#E6C42B1C" />
+                                <SolidColorBrush x:Key="CaptionButtonForegroundPointerOver" Color="White" />
+                                <SolidColorBrush x:Key="CaptionButtonForegroundPressed" Color="#B3FFFFFF" />
+                            </ResourceDictionary>
+                            <ResourceDictionary x:Key="Light">
+                                <SolidColorBrush x:Key="CaptionButtonBackgroundPointerOver" Color="#C42B1C" />
+                                <SolidColorBrush x:Key="CaptionButtonBackgroundPressed" Color="#E6C42B1C" />
+                                <SolidColorBrush x:Key="CaptionButtonForegroundPointerOver" Color="White" />
+                                <SolidColorBrush x:Key="CaptionButtonForegroundPressed" Color="#B3FFFFFF" />
+                            </ResourceDictionary>
+                            <!--  Empty, so high contrast keeps the system's colors instead of falling back to Default  -->
+                            <ResourceDictionary x:Key="HighContrast" />
+                        </ResourceDictionary.ThemeDictionaries>
+                    </ResourceDictionary>
+                </Button.Resources>
+                <FontIcon FontSize="10" Glyph="&#xE8BB;" />
+            </Button>
+        </StackPanel>
 
         <!--  Start page  -->
         <Grid x:Name="StartView" Grid.Row="1">
