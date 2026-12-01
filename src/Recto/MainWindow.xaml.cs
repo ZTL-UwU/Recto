@@ -113,12 +113,13 @@ public sealed partial class MainWindow : Window
     private bool _reloadPending;
     /// <summary>Automatic reloads put off because another app still had the file open, likely still writing it.</summary>
     private int _reloadRetries;
+    private readonly CustomChrome _chrome;
 
     public MainWindow()
     {
         InitializeComponent();
-        ExtendsContentIntoTitleBar = true;
-        SetTitleBar(AppTitleBar);
+        // Not ExtendsContentIntoTitleBar, which holds up opening the window by 60–80 ms (see CustomChrome).
+        _chrome = new CustomChrome(this, AppTitleBar, CaptionButtons, WindowMinimizeButton, WindowMaximizeButton, WindowCloseButton);
         SystemBackdrop = new MicaBackdrop();
         Title = "Recto";
         // 50%, 100%… as the language writes percentages ("100 %" in French).
@@ -236,13 +237,7 @@ public sealed partial class MainWindow : Window
             AppTheme.Dark => ElementTheme.Dark,
             _ => ElementTheme.Default,
         };
-        // The caption buttons are drawn by the system, outside the XAML content.
-        AppWindow.TitleBar.PreferredTheme = theme switch
-        {
-            AppTheme.Light => TitleBarTheme.Light,
-            AppTheme.Dark => TitleBarTheme.Dark,
-            _ => TitleBarTheme.UseDefaultAppMode,
-        };
+        _chrome.UpdateTheme();
     }
 
     /// <summary>Applies the page corner style chosen in Settings.</summary>
@@ -887,6 +882,7 @@ public sealed partial class MainWindow : Window
         // WinUI keeps the title bar's header content alive after the window closes, and the Click handlers
         // in it lead back here, so the whole window would never be collected. Detaching the header frees it.
         AppTitleBar.RightHeader = null;
+        _chrome.Detach();
     }
 
     private void OnSearchDebounceTick(DispatcherQueueTimer sender, object args)
@@ -2154,10 +2150,7 @@ public sealed partial class MainWindow : Window
     {
         if (_fullscreen == value) return;
         _fullscreen = value;
-        // An extended title bar keeps the content 1px below the top for the resize border, which would show
-        // as a light line along the top of the screen.
-        ExtendsContentIntoTitleBar = !value;
-        if (!value) SetTitleBar(AppTitleBar);
+        _chrome.SetHidden(value);
         AppWindow.SetPresenter(value ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
         AppTitleBar.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
         if (value)
