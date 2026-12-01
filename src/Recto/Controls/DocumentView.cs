@@ -72,6 +72,10 @@ public sealed partial class DocumentView : UserControl
     private float? _pendingZoom;
     /// <summary>Position (in unzoomed content coordinates) of a scroll request that hasn't been applied yet.</summary>
     private double? _pendingContentX, _pendingContentY;
+    /// <summary>The zoom of the last view the scroller settled on.</summary>
+    private double _settledZoom = 1;
+    /// <summary>While the scroller zooms by a gesture, the content in view, which its offsets can't tell.</summary>
+    private Rect? _zoomingView;
     private SearchHit? _currentHit;
     /// <summary>The content in view when pages were last realized, to tell a scroll from a jump.</summary>
     private Rect _lastVisible = Rect.Empty;
@@ -319,6 +323,7 @@ public sealed partial class DocumentView : UserControl
         foreach (var loading in _textLoading.Values) loading.Cts.Cancel();
         _textLoading.Clear();
         _lastVisible = Rect.Empty;
+        _zoomingView = null;
         StopWheelZoom();
         _presentationTarget = null;
         _searchHits.Clear();
@@ -1377,6 +1382,17 @@ public sealed partial class DocumentView : UserControl
     private void OnViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
         float zoom = _scroller.ZoomFactor;
+        // Mid pinch, the scroller's offsets lag behind its zoom, by more the faster it goes. Far into a long document a
+        // 1% gap puts them pages from the view, which dropped the pages in it and drew them again from blank on every
+        // step. Where it has put the content is right, so that's used instead, and a step without it is left alone.
+        bool trusted = true;
+        _zoomingView = null;
+        if (!e.IsIntermediate) _settledZoom = zoom;
+        else if (Math.Abs(zoom - _settledZoom) > 1e-4)
+        {
+            _zoomingView = ViewFromTransform(zoom);
+            trusted = _zoomingView is not null;
+        }
         // The user zoomed with a gesture or Ctrl+wheel. Both animate, so check every step: by the
         // final view, _lastZoom has caught up.
         if (_pendingZoom is null && _presentationTarget is null && Math.Abs(zoom - _lastZoom) > 0.0001) _zoomMode = ZoomMode.Custom;
@@ -1410,8 +1426,33 @@ public sealed partial class DocumentView : UserControl
         // The wheel zoom changes the view every frame, and renders the pages once it gets where it's going. A scroll at the
         // zoom the pages were drawn for draws what it brings into view as it goes, or that would stay blurry until it stops.
         bool scrolling = e.IsIntermediate && _pendingZoom is null && Math.Abs(zoom - _renderedZoom) <= 0.0001;
+        if (!trusted) return;
         UpdateRealization(_wheelTarget is null && !e.IsIntermediate, scrolling && _wheelTarget is null);
         if (_presentationTarget is null) UpdateCurrentPage();
+    }
+
+    /// <summary>The content in view by where the scroller has put it, or null if that doesn't look right for <paramref name="zoom"/>.</summary>
+    private Rect? ViewFromTransform(double zoom)
+    {
+        Point origin, far;
+        try
+        {
+            var transform = _host.TransformToVisual(_scroller);
+            origin = transform.TransformPoint(new Point(0, 0));
+            far = transform.TransformPoint(new Point(1000, 1000));
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+        // Read mid update, the scale can come out wrong, even negative.
+        double scale = (far.X - origin.X) / 1000;
+        if (!(scale > 0) || Math.Abs(scale / zoom - 1) > 0.1 || Math.Abs((far.Y - origin.Y) / 1000 / scale - 1) > 0.01) return null;
+        double x = -origin.X / scale, y = -origin.Y / scale;
+        // The offsets are off by a fraction of where they are; much further, and it's the transform that's wrong.
+        double offsetY = _scroller.VerticalOffset / zoom;
+        if (Math.Abs(y - offsetY) > Math.Max(2 * _scroller.ViewportHeight / zoom, 0.25 * offsetY)) return null;
+        return ContentRectAt(scale, x, y);
     }
 
     private void RefreshRendering() => UpdateRealization(true);
@@ -1422,6 +1463,7 @@ public sealed partial class DocumentView : UserControl
     /// </summary>
     private Rect VisibleContentRect()
     {
+        if (_zoomingView is { } zooming && _pendingZoom is null && _pendingContentX is null && _pendingContentY is null) return zooming;
         double factor = Math.Max(0.01, _scroller.ZoomFactor);
         return ContentRectAt(Zoom, _pendingContentX ?? _scroller.HorizontalOffset / factor, _pendingContentY ?? _scroller.VerticalOffset / factor);
     }
