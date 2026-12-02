@@ -40,6 +40,8 @@ $InnoAsset = "innosetup-$InnoVersion-x64.exe"
 $InnoUrl = "https://github.com/jrsoftware/issrc/releases/download/$InnoTag/$InnoAsset"
 $InnoSha256 = "8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0"
 
+# ValidateSet ignores case, but the runtime ID, file name and Recto.iss expect lowercase.
+$Arch = $Arch.ToLowerInvariant()
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 $rid = "win-$Arch"
 $platform = if ($Arch -eq "arm64") { "ARM64" } else { "x64" }

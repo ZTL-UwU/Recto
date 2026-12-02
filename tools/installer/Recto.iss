@@ -1,4 +1,4 @@
-; Inno Setup 7 script for Recto (x64 and ARM64).
+﻿; Inno Setup 7 script for Recto (x64 and ARM64).
 ; Built via tools/installer/build.ps1 (or directly with ISCC.exe passing /DAppVersion, /DAppFileVersion, /DAppArch, /DSourceDir, /DOutputDir).
 
 #ifndef AppVersion
@@ -87,8 +87,28 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
+[CustomMessages]
+; Shown by Windows, so translated like src/Recto/Strings (PdfDocumentType there).
+english.PdfDocumentType=PDF document
+french.PdfDocumentType=Document PDF
+chinesesimplified.PdfDocumentType=PDF 文档
+english.AppDescription=A simple PDF viewer for Windows 11
+french.AppDescription=Un lecteur PDF simple pour Windows 11
+chinesesimplified.AppDescription=适用于 Windows 11 的简洁 PDF 阅读器
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[InstallDelete]
+; On upgrade, remove the previous version's app files first, so ones a newer version no longer ships don't
+; linger beside Recto.exe. Only in a folder that already holds Recto.exe, and only the kinds of files and
+; folders the app ships, in case it was installed into a folder shared with other things.
+Type: files; Name: "{app}\*.dll"; Check: IsUpgrade
+Type: files; Name: "{app}\*.winmd"; Check: IsUpgrade
+Type: files; Name: "{app}\*.pri"; Check: IsUpgrade
+Type: filesandordirs; Name: "{app}\Assets"; Check: IsUpgrade
+Type: filesandordirs; Name: "{app}\licenses"; Check: IsUpgrade
+Type: filesandordirs; Name: "{app}\Microsoft.UI.Xaml"; Check: IsUpgrade
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs restartreplace uninsrestartdelete
@@ -99,8 +119,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [Registry]
 ; ProgID for .pdf files (does not override the user's current default PDF app).
-Root: HKA; Subkey: "Software\Classes\Recto.PDF"; ValueType: string; ValueName: ""; ValueData: "PDF Document"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\Recto.PDF"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "PDF Document"
+Root: HKA; Subkey: "Software\Classes\Recto.PDF"; ValueType: string; ValueName: ""; ValueData: "{cm:PdfDocumentType}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Recto.PDF"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "{cm:PdfDocumentType}"
 Root: HKA; Subkey: "Software\Classes\Recto.PDF"; ValueType: string; ValueName: "TypeOverlay"; ValueData: "{app}\{#AppExeName},0"
 Root: HKA; Subkey: "Software\Classes\Recto.PDF\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"
 Root: HKA; Subkey: "Software\Classes\Recto.PDF\Application"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"
@@ -115,12 +135,13 @@ Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: none; Val
 ; Register for Settings > Apps > Default apps.
 Root: HKA; Subkey: "Software\Recto"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Recto\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"
-Root: HKA; Subkey: "Software\Recto\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A simple PDF viewer for Windows 11"
+Root: HKA; Subkey: "Software\Recto\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "{cm:AppDescription}"
 Root: HKA; Subkey: "Software\Recto\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\{#AppExeName}"",0"
 Root: HKA; Subkey: "Software\Recto\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "Recto.PDF"
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Recto"; ValueData: "Software\Recto\Capabilities"; Flags: uninsdeletevalue
 
-; File Explorer PDF thumbnail handler COM server (must match ThumbnailProvider.Clsid in src/Recto.Thumbnails).
+; File Explorer PDF thumbnail handler COM server (must match ThumbnailProvider.Clsid in src/Recto.Thumbnails;
+; dev builds use ThumbnailProvider.DevClsid, so tools/dev.ps1 never touches this key).
 Root: HKA; Subkey: "Software\Classes\CLSID\{{54e57302-4f85-47eb-8be3-76ee7e671857}"; ValueType: string; ValueName: ""; ValueData: "Recto PDF Thumbnails"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\CLSID\{{54e57302-4f85-47eb-8be3-76ee7e671857}\InprocServer32"; ValueType: string; ValueName: ""; ValueData: "{app}\Recto.Thumbnails.dll"
 Root: HKA; Subkey: "Software\Classes\CLSID\{{54e57302-4f85-47eb-8be3-76ee7e671857}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Both"
@@ -131,3 +152,44 @@ Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppExe
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function IsUpgrade: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\{#AppExeName}'));
+end;
+
+{ Explorer loads the thumbnail handler into a COM surrogate (dllhost.exe), which never unloads it, so it keeps
+  Recto.Thumbnails.dll and the pdfium.dll beside it locked. Restart Manager can't close a process without a
+  window, and restartreplace/uninsrestartdelete need administrator rights, so a per-user upgrade or uninstall
+  would fail on them. Close the surrogates that loaded a DLL from the install folder; Explorer starts a new
+  one when it next needs a thumbnail. Same as Stop-ThumbnailSurrogates in tools/dev.ps1. }
+procedure StopThumbnailSurrogates;
+var
+  Folder, Script: String;
+  ResultCode: Integer;
+begin
+  Folder := ExpandConstant('{app}');
+  if not DirExists(Folder) then Exit;
+  StringChangeEx(Folder, '''', '''''', True);
+  Script :=
+    '$folder = ''' + Folder + '\''; ' +
+    '$p = @(Get-Process dllhost -ErrorAction SilentlyContinue | Where-Object { ' +
+    'try { $_.Modules | Where-Object { $_.FileName.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase) } } catch { $false } }); ' +
+    '$p | Stop-Process -Force -ErrorAction SilentlyContinue; ' +
+    '$p | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { ' + Script + ' }"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopThumbnailSurrogates;
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then StopThumbnailSurrogates;
+end;

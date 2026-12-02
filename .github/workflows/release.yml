@@ -91,6 +91,22 @@ jobs:
             $prerelease = $false
           }
 
+          # A manual run builds the commit it was started from. If the tag already exists elsewhere, the
+          # release would get binaries that don't match its tag (gh release create ignores --target for an
+          # existing tag, and upload --clobber replaces the assets), so refuse.
+          if ($shouldPublish -and $env:GITHUB_EVENT_NAME -ne 'push') {
+            $refs = @(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
+            if ($LASTEXITCODE) { throw "Couldn't look up tag '$tag'." }
+            if ($refs) {
+              # An annotated tag's commit is on its peeled (^{}) line.
+              $line = @($refs | Where-Object { $_ -match '\^\{\}$' }) + $refs | Select-Object -First 1
+              $tagSha = ($line -split '\s+')[0]
+              if ($tagSha -ne $env:GITHUB_SHA) {
+                throw "Tag '$tag' points at $tagSha, but this run is building $($env:GITHUB_SHA). Start the workflow from the tag ('Use workflow from: $tag') to rebuild its release."
+              }
+            }
+          }
+
           if ($csprojVersion -ne $baseVersion) {
             throw "Version mismatch: src/Recto/Recto.csproj has '$csprojVersion', expected '$baseVersion' for release '$version'."
           }
