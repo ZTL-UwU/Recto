@@ -558,6 +558,9 @@
   <data name="FileNotFoundMessage" xml:space="preserve">
     <value>« {0} » est introuvable. Il a peut-être été déplacé ou supprimé.</value>
   </data>
+  <data name="RemoveFromRecentButton" xml:space="preserve">
+    <value>Retirer des récents</value>
+  </data>
   <data name="OpenFailedTitle" xml:space="preserve">
     <value>Impossible d’ouvrir le document</value>
   </data>

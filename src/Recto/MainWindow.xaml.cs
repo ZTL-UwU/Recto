@@ -50,6 +50,8 @@ public sealed partial class MainWindow : Window
     private List<RecentItem> _recentItems = [];
     private readonly ObservableCollection<RecentItem> _recentMatches = [];
     private readonly EventHandler _recentChanged;
+    /// <summary>Recent document path offered for removal by the currently shown file-not-found notification.</summary>
+    private string? _missingRecentPath;
     private readonly EventHandler _dialogQueueChanged;
     /// <summary>Folders under %TEMP%\Recto holding attachments this window extracted; deleted when it closes.</summary>
     private readonly List<string> _attachmentFolders = [];
@@ -216,6 +218,11 @@ public sealed partial class MainWindow : Window
         _recentChanged = (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
             _recentStale = true;
+            if (Notification.IsOpen && _missingRecentPath is not null && (!AppState.Preferences.RememberRecent || AppState.Find(_missingRecentPath) is null))
+            {
+                Notification.IsOpen = false;
+                _missingRecentPath = null;
+            }
             RefreshRecentIfShown();
         });
         AppState.RecentChanged += _recentChanged;
@@ -282,7 +289,18 @@ public sealed partial class MainWindow : Window
             await Task.WhenAny(_firstFrame.Task, Task.Delay(100));
             if (!File.Exists(path))
             {
-                ShowMessage(Strings.Get("FileNotFoundTitle"), Strings.Format("FileNotFoundMessage", Path.GetFileName(path)), InfoBarSeverity.Warning);
+                Button? remove = null;
+                if (AppState.Preferences.RememberRecent && AppState.Find(path) is not null)
+                {
+                    remove = new Button { Content = Strings.Get("RemoveFromRecentButton") };
+                    remove.Click += (_, _) =>
+                    {
+                        Notification.IsOpen = false;
+                        AppState.Remove(path);
+                    };
+                }
+                ShowMessage(Strings.Get("FileNotFoundTitle"), Strings.Format("FileNotFoundMessage", Path.GetFileName(path)), InfoBarSeverity.Warning, remove);
+                if (remove is not null) _missingRecentPath = path;
                 return;
             }
             if (IsShowing(path))
@@ -1101,6 +1119,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowMessage(string title, string message, InfoBarSeverity severity, ButtonBase? action = null)
     {
+        _missingRecentPath = null;
         Notification.Title = title;
         Notification.Message = message;
         Notification.Severity = severity;
