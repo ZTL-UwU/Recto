@@ -63,9 +63,12 @@ $displayName = "Recto Dev ($label)"
 $classes = "HKCU:\Software\Classes"
 $builds = "HKCU:\Software\RectoDev"
 $registeredApps = "HKCU:\Software\RegisteredApplications"
-# Must match ThumbnailProvider.Clsid in src/Recto.Thumbnails.
-$thumbnailClsid = "{54e57302-4f85-47eb-8be3-76ee7e671857}"
+# Must match ThumbnailProvider.DevClsid in src/Recto.Thumbnails. Dev builds have their own CLSID, as the
+# installer registers ThumbnailProvider.Clsid in the same HKCU key.
+$thumbnailClsid = "{0cd0ea19-2265-4876-9057-f4928d50849e}"
 $thumbnailServer = "$classes\CLSID\$thumbnailClsid"
+# Where dev builds registered the handler before they had their own CLSID.
+$legacyThumbnailServer = "$classes\CLSID\{54e57302-4f85-47eb-8be3-76ee7e671857}"
 
 function Get-Registrations {
     Get-ChildItem $builds -ErrorAction SilentlyContinue | ForEach-Object {
@@ -134,6 +137,16 @@ function Update-ThumbnailServer {
     Stop-ThumbnailSurrogates
 }
 
+# Removes the registration dev builds made under the installed Recto's CLSID, if a dev build still owns it.
+# One made by the installer points into its install folder, and is left alone.
+function Remove-LegacyThumbnailServer {
+    $dll = (Get-ItemProperty "$legacyThumbnailServer\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
+    if (-not $dll) { return }
+    $devFolders = @(Get-Registrations | ForEach-Object { Split-Path $_.Exe })
+    if ((Split-Path $dll) -notin $devFolders -and $dll -notlike "*\out\dev\*") { return }
+    Remove-Item $legacyThumbnailServer -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 function Send-AssociationsChanged {
     if (-not ("RectoDev.Shell" -as [type])) {
         Add-Type -Namespace RectoDev -Name Shell -MemberDefinition @"
@@ -161,6 +174,7 @@ if ($List) {
 
 if ($Unregister) {
     $targets = if ($All) { @(Get-Registrations).Id } else { @($id) }
+    Remove-LegacyThumbnailServer
     foreach ($target in $targets) { Remove-Registration $target }
     Update-ThumbnailServer
     Send-AssociationsChanged
@@ -220,6 +234,7 @@ for ($attempt = 1; ; $attempt++) {
 
 # ------------------------------------------------------------------ register
 
+Remove-LegacyThumbnailServer
 foreach ($stale in @(Get-Registrations | Where-Object { -not (Test-Path (Join-Path "$($_.Checkout)" "Recto.sln")) })) {
     Remove-Registration $stale.Id
     Write-Host "Removed the registration of $($stale.Checkout), which no longer exists."

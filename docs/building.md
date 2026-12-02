@@ -32,7 +32,7 @@ To try a build as your PDF app, measure performance or rebuild the icon, see [To
 | `src/Recto/Strings` | The text of the UI, one `Resources.resw` per language ([Translations](#translations)) |
 | `src/Recto/Package.appxmanifest`, `Assets/Package` | MSIX manifest and logos |
 | `src/Recto/Program.cs` | Entry point; forwards files to a running instance |
-| `src/Recto.Thumbnails` | File Explorer thumbnail handler (Native AOT COM DLL, MSIX and dev builds only) |
+| `src/Recto.Thumbnails` | File Explorer thumbnail handler (Native AOT COM DLL, MSIX, installer and dev builds) |
 | `tests/Recto.Tests` | xUnit tests |
 | `tools` | Developer tools: build-and-try script, benchmark, icon build ([Tools](tools.md)) |
 | `LICENSE`, `licenses/`, `THIRD-PARTY-NOTICES.md` | License texts, copied into the build output |

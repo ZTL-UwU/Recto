@@ -4,9 +4,23 @@
 
 A simple PDF viewer for Windows 11, modeled on [GNOME Papers](https://apps.gnome.org/Papers/) and built with WinUI 3.
 
-<a href="https://get.microsoft.com/installer/download/9NBKNQSJHV5L?referrer=appbadge" target="_self" >
-	<img src="https://get.microsoft.com/images/en-us%20light.svg" width="200"/>
+## Install
+
+### Microsoft Store
+
+<a href="https://get.microsoft.com/installer/download/9NBKNQSJHV5L?referrer=appbadge" target="_self">
+  <img src="https://get.microsoft.com/images/en-us%20light.svg" width="200" alt="Download from Microsoft Store" />
 </a>
+
+### WinGet
+
+```powershell
+winget install Recto
+```
+
+### Installer
+
+Download the x64 or ARM64 installer (`Recto-*-setup.exe`) or portable `.zip` from [GitHub Releases](https://github.com/ZTL-UwU/Recto/releases/latest).
 
 ## Building from source
 

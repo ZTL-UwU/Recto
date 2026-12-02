@@ -5,6 +5,7 @@ Scripts for working on Recto, in `tools/`. They need what [building](building.md
 | Command | What it does |
 | --- | --- |
 | `tools\dev.ps1` | Builds this checkout, registers it as a PDF app and starts it |
+| `tools\installer\build.ps1` | Builds the Inno Setup Windows installer (`x64` or `arm64`) |
 | `dotnet run --project tools/Recto.Tools -- bench` | Measures Recto and other PDF viewers, and File Explorer thumbnail handlers |
 | `dotnet run --project tools/Recto.Tools -- chart <results.json>` | Redraws a benchmark chart |
 | `dotnet run --project tools/Recto.Tools -- icon` | Rebuilds the app icon files |
@@ -27,7 +28,7 @@ tools\dev.ps1 -Unregister             # remove this checkout's registration (-Al
 
 Each checkout is registered under its own name, "Recto Dev (*branch*)" (or its folder, if it's on no branch), so builds from several worktrees can be installed at once: right-click a PDF in File Explorer, then **Open with** to pick one. Each build runs as its own instance, so opening a file with one never lands in another's window; About shows the branch and commit a build came from. Registration is per user and needs no admin rights. Every run renames the registered builds after their checkouts' current branches, and removes the registrations of deleted checkouts and, if `gh` is installed, of branches whose pull request was merged or closed; building one of those again registers it again. Builds share settings and recent files with an installed Recto.
 
-The script also builds the File Explorer thumbnail handler (with Native AOT, even for Debug) and registers it for the file type of every registered build. As with the Store build, Explorer only uses it while one of them is the default PDF app, so add `-SetDefault` to see thumbnails. The handler's COM class is shared by every checkout, so thumbnails come from whichever build was registered last. Explorer keeps showing thumbnails it already cached; clear them in Disk Cleanup (Thumbnails) to see a change. The script closes the COM surrogate holding the handler before building, as it locks the files.
+The script also builds the File Explorer thumbnail handler (with Native AOT, even for Debug) and registers it for the file type of every registered build. As with the Store build, Explorer only uses it while one of them is the default PDF app, so add `-SetDefault` to see thumbnails. The handler's COM class is shared by every checkout, so thumbnails come from whichever build was registered last. Dev builds register it under a CLSID of their own, so they don't touch an installed Recto's. Explorer keeps showing thumbnails it already cached; clear them in Disk Cleanup (Thumbnails) to see a change. The script closes the COM surrogate holding the handler before building, as it locks the files.
 
 If PowerShell refuses to run scripts, use `pwsh tools\dev.ps1` (PowerShell 7) or `powershell -ExecutionPolicy Bypass -File tools\dev.ps1`.
 

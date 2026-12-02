@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- The File Explorer thumbnail handler for PDFs. Explorer loads it as a native COM server, so it's
-       published with Native AOT, which needs the MSVC linker (Visual Studio's C++ build tools). Only the
-       MSIX build includes and registers it (see docs/packaging.md), and tools/dev.ps1 for dev builds. -->
+       published with Native AOT, which needs the MSVC linker (Visual Studio's C++ build tools). Included
+       by the MSIX package, the Windows installer (tools/installer/Recto.iss), and tools/dev.ps1. -->
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
     <RootNamespace>Recto.Thumbnails</RootNamespace>

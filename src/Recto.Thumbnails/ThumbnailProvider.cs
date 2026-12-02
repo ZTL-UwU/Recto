@@ -7,8 +7,14 @@ namespace Recto.Thumbnails;
 [GeneratedComClass]
 internal sealed partial class ThumbnailProvider : IInitializeWithStream, IThumbnailProvider
 {
-    /// <summary>Must match the Clsid in src/Recto/Package.appxmanifest and tools/dev.ps1.</summary>
+    /// <summary>Must match the Clsid in src/Recto/Package.appxmanifest and tools/installer/Recto.iss.</summary>
     public static readonly Guid Clsid = new("54e57302-4f85-47eb-8be3-76ee7e671857");
+
+    /// <summary>
+    /// The same class, registered by tools/dev.ps1 for dev builds. It has its own CLSID so that dev builds and an
+    /// installed Recto don't overwrite or delete each other's registration in HKCU.
+    /// </summary>
+    public static readonly Guid DevClsid = new("0cd0ea19-2265-4876-9057-f4928d50849e");
 
     private IStream? _stream;
 
@@ -66,7 +72,7 @@ internal static unsafe class Exports
     {
         if (obj == null) return HResult.E_POINTER;
         *obj = 0;
-        if (*clsid != ThumbnailProvider.Clsid) return HResult.CLASS_E_CLASSNOTAVAILABLE;
+        if (*clsid != ThumbnailProvider.Clsid && *clsid != ThumbnailProvider.DevClsid) return HResult.CLASS_E_CLASSNOTAVAILABLE;
         try
         {
             return QueryInterface(new ClassFactory(), *iid, out *obj);
