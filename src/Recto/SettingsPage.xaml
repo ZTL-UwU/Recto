@@ -87,7 +87,8 @@
             <InfoBar
                 x:Name="LanguageRestartBar"
                 x:Uid="LanguageRestartBar"
-                IsClosable="False">
+                IsClosable="False"
+                Visibility="Collapsed">
                 <InfoBar.ActionButton>
                     <Button x:Uid="LanguageRestartButton" Click="OnRestart" />
                 </InfoBar.ActionButton>

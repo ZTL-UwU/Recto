@@ -86,8 +86,13 @@ public sealed partial class SettingsPage : UserControl
     }
 
     /// <summary>Says when the language chosen isn't the one showing, which Recto switches to only when it restarts.</summary>
-    private void UpdateLanguageRestart() =>
-        LanguageRestartBar.IsOpen = LanguageBox.SelectedIndex >= 0 && Languages.NeedsRestart(LanguageChoices[LanguageBox.SelectedIndex].Tag);
+    private void UpdateLanguageRestart()
+    {
+        bool open = LanguageBox.SelectedIndex >= 0 && Languages.NeedsRestart(LanguageChoices[LanguageBox.SelectedIndex].Tag);
+        LanguageRestartBar.IsOpen = open;
+        // A closed InfoBar is still Visible at zero height, so the StackPanel would space around it twice
+        LanguageRestartBar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     private async void OnRestart(object sender, RoutedEventArgs e) => await App.RestartAsync();
 
