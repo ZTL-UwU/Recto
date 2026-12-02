@@ -558,6 +558,9 @@
   <data name="FileNotFoundMessage" xml:space="preserve">
     <value>“{0}” could not be found. It may have been moved or deleted.</value>
   </data>
+  <data name="RemoveFromRecentButton" xml:space="preserve">
+    <value>Remove from recent</value>
+  </data>
   <data name="OpenFailedTitle" xml:space="preserve">
     <value>Unable to open document</value>
   </data>

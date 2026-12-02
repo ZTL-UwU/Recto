@@ -559,6 +559,9 @@
   <data name="FileNotFoundMessage" xml:space="preserve">
     <value>找不到“{0}”。它可能已被移动或删除。</value>
   </data>
+  <data name="RemoveFromRecentButton" xml:space="preserve">
+    <value>从最近列表中移除</value>
+  </data>
   <data name="OpenFailedTitle" xml:space="preserve">
     <value>无法打开文档</value>
   </data>
