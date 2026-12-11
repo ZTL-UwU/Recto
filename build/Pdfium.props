@@ -3,13 +3,13 @@
        The workflow checks daily for new Chromium Stable PDFium branches, publishes pdfium-<version>, and opens a PR updating
        this file and licenses/PDFium/. You can also trigger it manually for a specific chromium/<branch>. -->
   <PropertyGroup>
-    <RectoPdfiumBranch>chromium/8154</RectoPdfiumBranch>
-    <RectoPdfiumVersion>159.0.8154</RectoPdfiumVersion>
+    <RectoPdfiumBranch>chromium/8195</RectoPdfiumBranch>
+    <RectoPdfiumVersion>160.0.8195</RectoPdfiumVersion>
     <RectoPdfiumReleaseTag>pdfium-$(RectoPdfiumVersion)</RectoPdfiumReleaseTag>
     <RectoPdfiumBaseUrl>https://github.com/ZTL-UwU/Recto/releases/download/$(RectoPdfiumReleaseTag)</RectoPdfiumBaseUrl>
     <!-- Expected SHA-256 of the extracted pdfium.dll for each architecture (required: tools/pdfium/fetch.ps1 refuses to use a
          DLL without one). The Build PDFium workflow's PR fills these in; the run summary also lists them. -->
-    <RectoPdfiumSha256WinX64>925FE67C5B06E4834F0A65DEBBD50E754FC57707368D947EE6991D3EA2C2E90B</RectoPdfiumSha256WinX64>
-    <RectoPdfiumSha256WinArm64>52A97FB043526A667329EED78EAE28B5057C9A434F648533F378D0BABAD23C45</RectoPdfiumSha256WinArm64>
+    <RectoPdfiumSha256WinX64>A30E9CB939DA25AA334723B62DCC40DA36C6651DD3B8438937BBC748DBC68DA9</RectoPdfiumSha256WinX64>
+    <RectoPdfiumSha256WinArm64>C4184C6F683C1747F3F35C1D6A7CBE8BF203759400585484CB54226F4B5093F2</RectoPdfiumSha256WinArm64>
   </PropertyGroup>
 </Project>
