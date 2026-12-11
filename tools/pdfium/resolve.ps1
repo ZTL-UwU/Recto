@@ -135,3 +135,6 @@ if ($willPublish) {
 }
 
 Write-Result $true
+# The release check leaves $LASTEXITCODE at 1 when the release doesn't exist yet (the HTTP 404 above), and the
+# workflow's pwsh step exits with $LASTEXITCODE when its script ends, so end with an explicit success.
+exit 0
