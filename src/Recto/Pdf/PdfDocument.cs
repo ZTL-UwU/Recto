@@ -253,11 +253,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
     /// </summary>
     public void RenderAhead(int index, double scale, int rotation, bool invert)
     {
-        var size = PageSizes[index];
-        bool turned = rotation is 90 or 270;
-        // The region the view renders the whole page as.
-        var region = new Windows.Graphics.RectInt32(0, 0, Math.Max(1, (int)Math.Round((turned ? size.Height : size.Width) * scale)),
-            Math.Max(1, (int)Math.Round((turned ? size.Width : size.Height) * scale)));
+        var region = PageGeometry.WholePage(PageSizes[index], rotation, scale);
         var cts = new CancellationTokenSource();
         var ahead = new RenderedAhead(index, scale, rotation, invert, region, RenderAsync(index, scale, rotation, region, invert, WorkPriority.Visible, cts.Token), cts);
         lock (_aheadGate)
@@ -439,10 +435,8 @@ public sealed unsafe partial class PdfDocument : IDisposable
 
     private static void Invert(byte* p, int length)
     {
-        // Map white to a dark grey and black to a light grey; easier on the eyes than a pure inversion.
-        const int Dark = 30, Light = 225;
         var lut = stackalloc byte[256];
-        for (int i = 0; i < 256; i++) lut[i] = (byte)(Light - i * (Light - Dark) / 255);
+        for (int i = 0; i < 256; i++) lut[i] = NightMode.Map((byte)i);
         for (int i = 0; i < length; i += 4)
         {
             p[i] = lut[p[i]];
@@ -1067,6 +1061,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
     {
         return PdfWorker.Run(() =>
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             var root = new List<OutlineItem>();
             var visited = new HashSet<IntPtr>();
             int budget = 20000;
@@ -1106,6 +1101,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
     {
         return PdfWorker.Run(() =>
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             var list = new List<PdfAttachment>();
             int count = Native.FPDFDoc_GetAttachmentCount(_handle);
             for (int i = 0; i < count; i++)

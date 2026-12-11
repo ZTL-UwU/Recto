@@ -70,7 +70,6 @@
                         VerticalAlignment="Center"
                         Background="Transparent"
                         BorderThickness="0"
-                        Content="100%"
                         Visibility="Collapsed">
                         <DropDownButton.Flyout>
                             <MenuFlyout x:Name="ZoomMenu" Placement="Bottom">

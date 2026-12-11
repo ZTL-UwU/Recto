@@ -38,9 +38,11 @@ internal static class StartupRender
         if (width <= 0) return null;
 
         // As DocumentView lays the pages out (Relayout), and its zoom modes fit them (FitWidthZoom, FitPageZoom).
-        Size Layout(Size s) => rotation is 90 or 270
-            ? new Size(s.Height * DocumentView.BaseScale, s.Width * DocumentView.BaseScale)
-            : new Size(s.Width * DocumentView.BaseScale, s.Height * DocumentView.BaseScale);
+        Size Layout(Size s)
+        {
+            var turned = s.Turned(rotation);
+            return new Size(turned.Width * DocumentView.BaseScale, turned.Height * DocumentView.BaseScale);
+        }
         double content = Math.Ceiling(DocumentView.PageMargin * 2 + document.PageSizes.Max(s => Layout(s).Width));
         double fitWidth = Math.Clamp(width / content, DocumentView.MinZoom, DocumentView.MaxZoom);
         double zoom = (entry?.ZoomMode ?? ZoomMode.FitWidth) switch
@@ -50,11 +52,8 @@ internal static class StartupRender
                 DocumentView.MinZoom, DocumentView.MaxZoom),
             _ => Math.Clamp(entry!.Zoom, DocumentView.MinZoom, DocumentView.MaxZoom),
         };
-        double scale = DocumentView.BaseScale * zoom * last.RasterizationScale;
         // A page this big is tiled, and the view renders a bitmap of it at a lower scale, under the tiles.
-        var size = Layout(document.PageSizes[page]);
-        double w = size.Width / DocumentView.BaseScale * scale, h = size.Height / DocumentView.BaseScale * scale;
-        if (w * h > PageView.MaxFullPagePixels || Math.Max(w, h) > PageView.MaxBitmapSide) return null;
-        return scale;
+        double scale = PageGeometry.BaseScaleFor(Layout(document.PageSizes[page]), DocumentView.BaseScale, zoom * last.RasterizationScale, out bool tiled);
+        return tiled ? null : scale;
     }
 }

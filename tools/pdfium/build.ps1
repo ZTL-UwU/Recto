@@ -109,10 +109,15 @@ if (-not $SkipSync) {
 
         if (Test-Path $pdfium) {
             git -C $pdfium reset --hard
+            if ($LASTEXITCODE -ne 0) { throw "git reset in $pdfium failed" }
             git -C $pdfium clean -fdx -e out
-            if (Test-Path (Join-Path $pdfium "build\.git")) {
-                git -C (Join-Path $pdfium "build") reset --hard
-                git -C (Join-Path $pdfium "build") clean -fdx
+            if ($LASTEXITCODE -ne 0) { throw "git clean in $pdfium failed" }
+            $buildRepo = Join-Path $pdfium "build"
+            if (Test-Path (Join-Path $buildRepo ".git")) {
+                git -C $buildRepo reset --hard
+                if ($LASTEXITCODE -ne 0) { throw "git reset in $buildRepo failed" }
+                git -C $buildRepo clean -fdx
+                if ($LASTEXITCODE -ne 0) { throw "git clean in $buildRepo failed" }
             }
         }
 

@@ -188,12 +188,7 @@ public sealed partial class DocumentView
     internal static Color ColorFromRgb(int rgb) => Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
 
     /// <summary>The color a page shows <paramref name="color"/> in, which night mode changes the same way as what PDFium draws.</summary>
-    private Color ShownColor(Color color)
-    {
-        if (!_inverted) return color;
-        static byte Map(byte v) => (byte)(225 - v * 195 / 255);
-        return Color.FromArgb(color.A, Map(color.R), Map(color.G), Map(color.B));
-    }
+    private Color ShownColor(Color color) => _inverted ? NightMode.Map(color) : color;
 
     /// <summary>A point on a page, whether or not it's inside it, or null if the page isn't shown.</summary>
     private Point? DisplayPoint(int page, Point content)
@@ -824,7 +819,7 @@ public sealed partial class DocumentView
         edit.Box.Foreground = new SolidColorBrush(ShownColor(edit.Color));
         edit.Box.FontSize = edit.FontSize * BaseScale;
         // Covers the page's own copy of the text, until it's drawn again.
-        if (edit.Annotation is not null) edit.Box.Background = new SolidColorBrush(_inverted ? Color.FromArgb(255, 30, 30, 30) : Colors.White);
+        if (edit.Annotation is not null) edit.Box.Background = new SolidColorBrush(_inverted ? NightMode.Paper : Colors.White);
     }
 
     /// <summary>Gives what's being drawn or typed the colors of night mode, or takes them away.</summary>

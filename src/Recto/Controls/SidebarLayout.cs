@@ -1,3 +1,4 @@
+using Recto.Pdf;
 using Windows.Foundation;
 
 namespace Recto.Controls;
@@ -18,8 +19,7 @@ internal static class SidebarLayout
     public static (double Width, double Height)[] ThumbnailSizes(IReadOnlyList<Size> sizes, int rotation)
     {
         if (sizes.Count == 0) return [];
-        bool swap = rotation is 90 or 270;
-        var pages = sizes.Select(s => swap ? (W: s.Height, H: s.Width) : (W: s.Width, H: s.Height)).ToArray();
+        var pages = sizes.Select(s => s.Turned(rotation)).Select(s => (W: s.Width, H: s.Height)).ToArray();
         double scale = pages.Min(p => (p.W >= p.H ? ThumbnailWidth : ThumbnailWidth * 0.82) / p.W);
         return pages.Select(p =>
         {

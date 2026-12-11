@@ -14,6 +14,9 @@ public partial class App : Application
     internal static List<MainWindow> OpenWindows { get; } = [];
     internal static MainWindow? LastActiveWindow { get; set; }
 
+    /// <summary>Recto's version as the project file sets it, such as "1.1.0".</summary>
+    internal static string Version { get; } = typeof(App).Assembly.GetName().Version?.ToString(3) ?? "";
+
     public App()
     {
         InitializeComponent();
