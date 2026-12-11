@@ -4,10 +4,10 @@ Recto ships with the components below. The build copies this file and the licens
 
 ## PDFium
 
-- Built from PDFium branch `chromium/8154` (`159.0.8154`) by Recto's own `Build PDFium` workflow (`.github/workflows/pdfium.yml`).
+- Built from PDFium branch `chromium/8195` (`160.0.8195`) by Recto's own `Build PDFium` workflow (`.github/workflows/pdfium.yml`).
 - License: BSD-3-Clause, plus Apache-2.0 for parts of the code. Full text: [`licenses/PDFium/pdfium.txt`](licenses/PDFium/pdfium.txt).
 
-`pdfium.dll` has these libraries from the PDFium tree built in. Their license texts are in [`licenses/PDFium`](licenses/PDFium), collected from the `chromium/8154` PDFium checkout by `tools/pdfium/build.ps1`; that folder lists what the build links.
+`pdfium.dll` has these libraries from the PDFium tree built in. Their license texts are in [`licenses/PDFium`](licenses/PDFium), collected from the `chromium/8195` PDFium checkout by `tools/pdfium/build.ps1`; that folder lists what the build links.
 
 | Library | License | Text |
 | --- | --- | --- |
