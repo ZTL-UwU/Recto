@@ -127,7 +127,7 @@ public sealed partial class MainWindow
         if (_swatchesTool != _styledTool) BuildColors();
         _swatchesTool = _styledTool;
         foreach (var swatch in AnnotateColors.Children.OfType<ToggleButton>()) swatch.IsChecked = (int)swatch.Tag == rgb;
-        AnnotateSize.Content = $"{size:0.##} pt";
+        AnnotateSize.Content = Strings.Format("PointSize", size);
         BuildSizes(size);
     }
 
@@ -169,7 +169,7 @@ public sealed partial class MainWindow
             _ => PenWidths,
         })
         {
-            var item = new RadioMenuFlyoutItem { Text = $"{size:0.##} pt", GroupName = "annotate-size", IsChecked = size == current };
+            var item = new RadioMenuFlyoutItem { Text = Strings.Format("PointSize", size), GroupName = "annotate-size", IsChecked = size == current };
             item.Click += (_, _) => PickSize(size);
             AnnotateSizeMenu.Items.Add(item);
         }

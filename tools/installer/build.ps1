@@ -45,7 +45,6 @@ $Arch = $Arch.ToLowerInvariant()
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 $rid = "win-$Arch"
 $platform = if ($Arch -eq "arm64") { "ARM64" } else { "x64" }
-$expectedMachine = if ($Arch -eq "arm64") { 0xAA64 } else { 0x8664 }
 
 if (-not $Version) {
     $csproj = [xml](Get-Content (Join-Path $repoRoot "src/Recto/Recto.csproj"))
@@ -72,17 +71,6 @@ function Get-Sha256([string]$Path) {
     finally {
         $stream.Dispose()
         $sha.Dispose()
-    }
-}
-
-function Assert-PeMachine([string]$Path, [uint16]$Expected) {
-    $bytes = [IO.File]::ReadAllBytes($Path)
-    if ($bytes.Length -lt 0x40) { throw "$Path is too small to be a PE binary." }
-    $pe = [BitConverter]::ToInt32($bytes, 0x3C)
-    if ($pe -lt 0 -or $pe + 6 -gt $bytes.Length) { throw "$Path has an invalid PE header." }
-    $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
-    if ($machine -ne $Expected) {
-        throw ("{0} is for machine 0x{1:X4}, expected 0x{2:X4} ({3})." -f $Path, $machine, $Expected, $rid)
     }
 }
 
@@ -174,23 +162,7 @@ elseif (-not (Test-Path (Join-Path $stageDir "Recto.Thumbnails.dll"))) {
 Get-ChildItem -Path $stageDir -Recurse -Filter "*.pdb" -File | Remove-Item -Force
 
 # Verify required files and native binary architectures before packing.
-$licenses = @(
-    "LICENSE.txt",
-    "THIRD-PARTY-NOTICES.md",
-    "WindowsAppSDK-license.txt",
-    "WindowsAppSDK-NOTICE.txt",
-    "dotnet-LICENSE.txt",
-    "dotnet-THIRD-PARTY-NOTICES.txt"
-)
-$licenses += Get-ChildItem (Join-Path $repoRoot "licenses/PDFium") -File | ForEach-Object { "PDFium/$($_.Name)" }
-foreach ($file in @("Recto.exe", "Recto.pri", "pdfium.dll", "Recto.Thumbnails.dll") + ($licenses | ForEach-Object { "licenses/$_" })) {
-    if (-not (Test-Path (Join-Path $stageDir $file))) {
-        throw "Installer stage is missing $file"
-    }
-}
-Assert-PeMachine (Join-Path $stageDir "Recto.exe") $expectedMachine
-Assert-PeMachine (Join-Path $stageDir "pdfium.dll") $expectedMachine
-Assert-PeMachine (Join-Path $stageDir "Recto.Thumbnails.dll") $expectedMachine
+& (Join-Path $PSScriptRoot "../check-build.ps1") $stageDir -Arch $Arch -Thumbnails
 
 $iscc = Ensure-InnoSetup
 $issPath = Join-Path $PSScriptRoot "Recto.iss"

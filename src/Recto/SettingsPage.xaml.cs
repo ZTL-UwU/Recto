@@ -33,7 +33,7 @@ public sealed partial class SettingsPage : UserControl
         foreach (var (_, name) in LanguageChoices) LanguageBox.Items.Add(name);
         foreach (var (_, name) in MiddleButtonChoices) MiddleButtonBox.Items.Add(name);
         var assembly = typeof(SettingsPage).Assembly;
-        VersionText.Text = Strings.Format("Version", assembly.GetName().Version?.ToString(3) ?? "1.1.0");
+        VersionText.Text = Strings.Format("Version", App.Version);
         AboutCard.Description = assembly.GetCustomAttribute<AssemblyCopyrightAttribute>()?.Copyright.Replace("(c)", "©") ?? "";
         if (PdfiumInfo.Current is { } pdfium)
         {

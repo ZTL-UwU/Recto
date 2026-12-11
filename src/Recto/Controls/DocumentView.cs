@@ -404,7 +404,7 @@ public sealed partial class DocumentView : UserControl
         if (_inverted == value) return;
         _inverted = value;
         ReleaseHeld();
-        foreach (var view in _views.Values) view.SetPaperColor(value ? Color.FromArgb(255, 30, 30, 30) : Colors.White);
+        foreach (var view in _views.Values) view.SetPaperColor(value ? NightMode.Paper : Colors.White);
         RestyleDrafts();
         RefreshRendering();
         ViewSettingsChanged?.Invoke(this, EventArgs.Empty);
@@ -1178,8 +1178,8 @@ public sealed partial class DocumentView : UserControl
 
     private Size LayoutSize(int index)
     {
-        var s = _document!.PageSizes[index];
-        return _rotation is 90 or 270 ? new Size(s.Height * BaseScale, s.Width * BaseScale) : new Size(s.Width * BaseScale, s.Height * BaseScale);
+        var s = _document!.PageSizes[index].Turned(_rotation);
+        return new Size(s.Width * BaseScale, s.Height * BaseScale);
     }
 
     private Point RotatedLayoutPoint(int index, Point display)
@@ -1598,7 +1598,7 @@ public sealed partial class DocumentView : UserControl
                 else
                 {
                     view = new PageView(_document, index, framed: !_presentation);
-                    if (_inverted) view.SetPaperColor(Color.FromArgb(255, 30, 30, 30));
+                    if (_inverted) view.SetPaperColor(NightMode.Paper);
                     // Under held pages, a page shows once it's drawn: before, it would show blank through them.
                     if (_held.Count > 0 || _leaving is not null) view.Opacity = 0;
                     view.Arrange(_pageRects[index], BaseScale, _rotation);
@@ -2502,7 +2502,7 @@ public sealed partial class DocumentView : UserControl
     /// <summary>
     /// Starts rendering the page a link goes to when it's pressed, in case it's followed when released: that's
     /// about a tenth of a second the page would otherwise only start being drawn after. The page view made for it
-    /// takes the render if it's at the scale the view wants, see <see cref="PageView.BaseScaleFor"/>. Nothing
+    /// takes the render if it's at the scale the view wants, see <see cref="PageGeometry.BaseScaleFor"/>. Nothing
     /// else is rendered ahead of time, as PDFium can't stop a render once started, so a page rendered for a link
     /// that isn't followed would hold up the pages that are in view.
     /// </summary>
@@ -2514,7 +2514,7 @@ public sealed partial class DocumentView : UserControl
         if (index < 0 || index >= _document.PageCount || _views.ContainsKey(index)) return;
         // Fitting a page of another height zooms; a render at this zoom would only do until the right one was drawn.
         if ((!_continuous || _presentation) && _zoomMode == ZoomMode.FitPage && Math.Abs(RowHeight(RowIndexOf(index)) - RowHeight(_currentRow)) > 0.5) return;
-        double scale = PageView.BaseScaleFor(LayoutSize(index), BaseScale, Zoom * XamlRoot.RasterizationScale, out _);
+        double scale = PageGeometry.BaseScaleFor(LayoutSize(index), BaseScale, Zoom * XamlRoot.RasterizationScale, out _);
         _document.RenderAhead(index, scale, _rotation, _inverted);
         _linkAhead = true;
         _discardLinkAhead = false;
@@ -3057,7 +3057,7 @@ public sealed partial class DocumentView : UserControl
         var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
         if (key is { } k)
         {
-            item.KeyboardAcceleratorTextOverride = $"Ctrl+{k}";
+            item.KeyboardAcceleratorTextOverride = Strings.Format("CtrlShortcut", k);
         }
         item.Click += (_, _) => action();
         menu.Items.Add(item);

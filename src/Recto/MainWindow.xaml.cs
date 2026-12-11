@@ -568,6 +568,7 @@ public sealed partial class MainWindow : Window
         OutlineTree.RootNodes.Clear();
         AttachmentList.ItemsSource = null;
         if (Notification.IsOpen && Notification.Title == BlockedAttachmentTitle) Notification.IsOpen = false;
+        _annotations.Clear();
         _annotationItems.Clear();
         // The start page shows the document's new place in the list, and its picture.
         _recentStale = true;
@@ -1219,7 +1220,7 @@ public sealed partial class MainWindow : Window
         ClearThumbnails();
         _thumbnailRotation = Viewer.PageRotation;
         _thumbnailInverted = Viewer.IsInverted;
-        var paper = new SolidColorBrush(_thumbnailInverted ? Windows.UI.Color.FromArgb(255, 30, 30, 30) : Colors.White);
+        var paper = new SolidColorBrush(_thumbnailInverted ? NightMode.Paper : Colors.White);
         var sizes = SidebarLayout.ThumbnailSizes(_document.PageSizes, _thumbnailRotation);
         _thumbnails = Enumerable.Range(0, _document.PageCount).Select(i =>
         {
@@ -1283,9 +1284,8 @@ public sealed partial class MainWindow : Window
         double raster = Root.XamlRoot?.RasterizationScale ?? 1;
         int rotation = _thumbnailRotation;
         bool inverted = _thumbnailInverted;
-        var size = document.PageSizes[item.Index];
-        bool swap = rotation is 90 or 270;
-        double w = swap ? size.Height : size.Width, h = swap ? size.Width : size.Height;
+        var size = document.PageSizes[item.Index].Turned(rotation);
+        double w = size.Width, h = size.Height;
         // The image sits inside the 1-DIP hairline; a bitmap sized for the outer box gets squeezed into it and blurs.
         double width = item.Width - 2, height = item.Height - 2;
         // Cover the slot rather than fit its width: rounding can leave the page a fraction short of

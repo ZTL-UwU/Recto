@@ -6,6 +6,7 @@ Scripts for working on Recto, in `tools/`. They need what [building](building.md
 | --- | --- |
 | `tools\dev.ps1` | Builds this checkout, registers it as a PDF app and starts it |
 | `tools\installer\build.ps1` | Builds the Inno Setup Windows installer (`x64` or `arm64`) |
+| `tools\check-build.ps1 <folder or .msix>` | Checks a published build or Store package for the binaries and license texts it ships with (`-Arch` also checks the binaries are built for it); CI and the installer script run it |
 | `dotnet run --project tools/Recto.Tools -- bench` | Measures Recto and other PDF viewers, and File Explorer thumbnail handlers |
 | `dotnet run --project tools/Recto.Tools -- chart <results.json>` | Redraws a benchmark chart |
 | `dotnet run --project tools/Recto.Tools -- icon` | Rebuilds the app icon files |

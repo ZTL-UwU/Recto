@@ -287,7 +287,6 @@ internal static class Dialogs
 
     public static async Task ShowAboutAsync(XamlRoot root)
     {
-        var version = typeof(Dialogs).Assembly.GetName().Version;
         var panel = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center, Width = 320 };
         panel.Children.Add(new Image
         {
@@ -299,7 +298,7 @@ internal static class Dialogs
         panel.Children.Add(new TextBlock { Text = "Recto", Style = AppStyle("SubtitleTextBlockStyle"), HorizontalAlignment = HorizontalAlignment.Center });
         panel.Children.Add(new TextBlock
         {
-            Text = Strings.Format("Version", version?.ToString(3) ?? "1.1.0"),
+            Text = Strings.Format("Version", App.Version),
             Style = AppStyle("SecondaryTextBlockStyle"),
             HorizontalAlignment = HorizontalAlignment.Center,
         });

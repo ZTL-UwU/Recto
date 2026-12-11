@@ -535,6 +535,12 @@
   <data name="ZoomPercent" xml:space="preserve">
     <value>{0:0} %</value>
   </data>
+  <data name="PointSize" xml:space="preserve">
+    <value>{0:0.##} pt</value>
+  </data>
+  <data name="CtrlShortcut" xml:space="preserve">
+    <value>Ctrl+{0}</value>
+  </data>
   <data name="PageLabel" xml:space="preserve">
     <value>Page {0}</value>
   </data>

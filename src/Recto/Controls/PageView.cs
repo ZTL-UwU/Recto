@@ -37,9 +37,6 @@ internal sealed partial class PageView : Canvas
 {
     /// <summary>In device pixels.</summary>
     public const int TileSize = 512;
-    internal const double MaxFullPagePixels = 6_000_000;
-    private const double LowResPixels = 1_500_000;
-    internal const double MaxBitmapSide = 8192;
     /// <summary>Most tiles rendered by one PDFium pass: 64 tiles of 512 px is 16 MP, about two 4K screens.</summary>
     private const int MaxTilesPerBatch = 64;
 
@@ -271,21 +268,6 @@ internal sealed partial class PageView : Canvas
     }
 
     /// <summary>
-    /// Device pixels per point the whole page is rendered at, for a page <paramref name="size"/> layout DIPs at
-    /// <paramref name="layoutScale"/> DIPs per point and <paramref name="pixelScale"/> device pixels per DIP: the
-    /// full resolution, unless the page is too big for one bitmap and is <paramref name="tiled"/>.
-    /// </summary>
-    public static double BaseScaleFor(Size size, double layoutScale, double pixelScale, out bool tiled)
-    {
-        double pxPerPoint = layoutScale * pixelScale;
-        double pw = size.Width * pixelScale, ph = size.Height * pixelScale;
-        double area = pw * ph, side = Math.Max(pw, ph);
-        // Very long, thin pages stay under the pixel budget but can exceed the GPU's texture size.
-        tiled = area > MaxFullPagePixels || side > MaxBitmapSide;
-        return tiled ? pxPerPoint * Math.Min(Math.Sqrt(LowResPixels / area), MaxBitmapSide / side) : pxPerPoint;
-    }
-
-    /// <summary>
     /// Ensures the bitmaps match the current zoom. <paramref name="pixelScale"/> is device pixels per
     /// layout DIP; <paramref name="visible"/> is the visible part of the page in page-local layout DIPs, and
     /// <paramref name="ahead"/> the part around the view to have tiles ready for, in case it scrolls into it.
@@ -298,7 +280,7 @@ internal sealed partial class PageView : Canvas
             UpdateFrame();
         }
         double pxPerPoint = LayoutScale * pixelScale;
-        double baseScale = BaseScaleFor(new Size(Width, Height), LayoutScale, pixelScale, out bool tiled);
+        double baseScale = PageGeometry.BaseScaleFor(new Size(Width, Height), LayoutScale, pixelScale, out bool tiled);
 
         if (inverted != _renderedInverted || PageRotation != _renderedRotation)
         {
@@ -413,7 +395,7 @@ internal sealed partial class PageView : Canvas
             if (x < visible.Right && x + image.Width > visible.Left && y < visible.Bottom && y + image.Height > visible.Top) continue;
             RemovePreviousTile(i);
         }
-        double budget = Math.Max(MaxFullPagePixels, 2 * visible.Width * visible.Height * pixelScale * pixelScale);
+        double budget = Math.Max(PageGeometry.MaxFullPagePixels, 2 * visible.Width * visible.Height * pixelScale * pixelScale);
         double total = _previousTiles.Sum(t => t.Pixels);
         while (_previousTiles.Count > 0 && total > budget)
         {
@@ -519,8 +501,7 @@ internal sealed partial class PageView : Canvas
         _renderedInverted = inverted;
         _renderedRotation = PageRotation;
         int version = _version;
-        var size = RotatedPoints();
-        var region = new RectInt32(0, 0, Math.Max(1, (int)Math.Round(size.Width * scale)), Math.Max(1, (int)Math.Round(size.Height * scale)));
+        var region = PageGeometry.WholePage(PagePoints, PageRotation, scale);
         // Under tiles, a page that already shows a bitmap only needs this one where tiles are missing, so it waits
         // for the tiles in view: queued first, it would hold them up on every zoom.
         bool standIn = _tiled && _base.Source is not null && _baseVersion == version;
@@ -529,7 +510,8 @@ internal sealed partial class PageView : Canvas
         // is ready, as it wouldn't map 1:1 onto the screen.
         var ahead = _leftOut is null ? _document.TakeRenderAhead(PageIndex, PageRotation, inverted) : null;
         bool useAhead = ahead is not null && ahead.Region.Width == region.Width && ahead.Region.Height == region.Height;
-        if (ahead is not null && !useAhead) ShowRenderAhead(ahead, version, cts.Token);        try
+        if (ahead is not null && !useAhead) ShowRenderAhead(ahead, version, cts.Token);
+        try
         {
             using var buffer = await (useAhead ? AwaitRenderAhead(ahead!, cts.Token) : _document.RenderAsync(PageIndex, scale, PageRotation, region, inverted,
                 isVisible && !standIn ? WorkPriority.Visible : WorkPriority.Normal, cts.Token, without: _leftOut));
@@ -794,8 +776,6 @@ internal sealed partial class PageView : Canvas
         t.X = -fx / pixelScale;
         t.Y = -fy / pixelScale;
     }
-
-    private Size RotatedPoints() => PageRotation is 90 or 270 ? new Size(PagePoints.Height, PagePoints.Width) : PagePoints;
 
     private void ClearTiles()
     {

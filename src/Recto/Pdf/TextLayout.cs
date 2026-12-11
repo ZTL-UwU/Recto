@@ -142,14 +142,14 @@ public sealed class TextLayout
         return ([.. newCodePoints], [.. newBoxes], map);
     }
 
+    /// <summary>How much of the narrower of two blocks may overlap the other horizontally with them still side by side.</summary>
+    private const double SideBySideOverlap = 0.1;
+
     /// <summary>
     /// Orders blocks after Breuel, "High performance document layout analysis": a comes before b when
     /// they share a column and a is higher (or level with it and further left), or when a is left of b
     /// and no block between them vertically spans both (as a heading over two columns does).
     /// </summary>
-    /// <summary>How much of the narrower of two blocks may overlap the other horizontally with them still side by side.</summary>
-    private const double SideBySideOverlap = 0.1;
-
     private static int[] ReadingOrder(Rect[] rects)
     {
         int n = rects.Length;
