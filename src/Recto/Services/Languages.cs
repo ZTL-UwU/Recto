@@ -28,18 +28,10 @@ internal static class Languages
     /// </summary>
     public static bool NeedsRestart(string tag) => tag.Length > 0 ? tag != Showing : StartupChoice.Length > 0;
 
-    /// <summary>Applies the language chosen in Settings. Runs before any XAML loads, which reads its text once.</summary>
-    public static void Initialize()
+    /// <summary>Sets up culture and lazy resource lookup (pure managed, no WinRT activation).</summary>
+    public static void InitializeManaged()
     {
         StartupChoice = Normalize(AppState.Preferences.Language);
-        try
-        {
-            // Always set, since "" is what clears an override an earlier run left.
-            ApplicationLanguages.PrimaryLanguageOverride = StartupChoice;
-        }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or ArgumentException)
-        {
-        }
         // Numbers and dates follow the chosen language too; following Windows keeps its regional format. Set for
         // new threads as well, so that text made in the background, such as print and PDF errors, matches.
         if (StartupChoice.Length > 0)
@@ -67,6 +59,19 @@ internal static class Languages
                 return null;
             }
         });
+    }
+
+    /// <summary>Applies the language override to Windows App SDK before any XAML loads, which reads its text once.</summary>
+    public static void ApplyOverride()
+    {
+        try
+        {
+            // Always set, since "" is what clears an override an earlier run left.
+            ApplicationLanguages.PrimaryLanguageOverride = StartupChoice;
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or ArgumentException)
+        {
+        }
     }
 
     /// <summary>A tag from <see cref="Available"/>, or "" for anything else, such as a language no longer offered.</summary>

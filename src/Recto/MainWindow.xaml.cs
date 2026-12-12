@@ -35,8 +35,8 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _thumbnailSyncThrottle;
     /// <summary>Fills the sidebar in case the first page takes a while to show (see <see cref="FillSidebar"/>).</summary>
     private readonly DispatcherQueueTimer _sidebarTimer;
-    /// <summary>The document whose sidebar is still to be filled, and whether to save its start page thumbnail then.</summary>
-    private (PdfDocument Document, bool SaveThumbnail)? _sidebarToFill;
+    /// <summary>The document whose sidebar is still to be filled, plus deferred recent/thumbnail state.</summary>
+    private (PdfDocument Document, RecentDocument Entry, bool Remember, bool SaveThumbnail)? _sidebarToFill;
     /// <summary>The start page's list of recent documents has changed since it was last shown.</summary>
     private bool _recentStale = true;
     private bool _thumbnailSyncPending;
@@ -47,8 +47,11 @@ public sealed partial class MainWindow : Window
     private readonly ObservableCollection<AnnotationItem> _annotationItems = [];
     private readonly Dictionary<int, PdfAnnotation[]> _annotations = [];
     private List<ThumbnailItem> _thumbnails = [];
-    private List<RecentItem> _recentItems = [];
-    private readonly ObservableCollection<RecentItem> _recentMatches = [];
+    private ThumbnailItem? _currentThumbnail;
+    private List<OutlineItem>? _outlineData;
+    private bool _outlinePopulated;
+    private List<AttachmentItem>? _attachmentData;
+    private bool _attachmentsPopulated;
     private readonly EventHandler _recentChanged;
     /// <summary>Recent document path offered for removal by the currently shown file-not-found notification.</summary>
     private string? _missingRecentPath;
@@ -103,6 +106,14 @@ public sealed partial class MainWindow : Window
     private bool _hasAttachments;
     private bool _settingsOpen;
     private SettingsPage? _settingsView;
+    private StartPage? _startView;
+    private SearchPanelView? _searchView;
+    private OutlinePanelView? _outlineView;
+    private AnnotationsPanelView? _annotationsView;
+    private AttachmentsPanelView? _attachmentsView;
+    private MainWindowOverlays? _overlays;
+    private ZoomMenuFlyout? _zoomMenuFlyout;
+    private MainMenuFlyout? _mainMenuFlyout;
     /// <summary>Print dialogs (Recto's or Windows') that are open or still sending the document to the printer.</summary>
     private int _printing;
     /// <summary>Recto's print dialog, while it's open or waiting for its turn; there's one at a time.</summary>
@@ -124,11 +135,6 @@ public sealed partial class MainWindow : Window
         _chrome = new CustomChrome(this, AppTitleBar, CaptionButtons, WindowMinimizeButton, WindowMaximizeButton, WindowCloseButton);
         SystemBackdrop = new MicaBackdrop();
         Title = "Recto";
-        // 50%, 100%… as the language writes percentages ("100 %" in French).
-        foreach (var item in ZoomMenu.Items.OfType<MenuFlyoutItem>())
-        {
-            if (item.Tag is string zoom) item.Text = Strings.Format("ZoomPercent", double.Parse(zoom, System.Globalization.CultureInfo.InvariantCulture) * 100);
-        }
 
         string icon = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
         if (File.Exists(icon)) AppWindow.SetIcon(icon);
@@ -171,12 +177,8 @@ public sealed partial class MainWindow : Window
         _sidebarTimer.IsRepeating = false;
         _sidebarTimer.Tick += OnSidebarTimerTick;
 
-        SearchResultList.ItemsSource = _searchItems;
-        AnnotationList.ItemsSource = _annotationItems;
-        RecentGrid.ItemsSource = _recentMatches;
         SidebarGrip.Target = SidebarColumn;
-        foreach (var list in new Control[] { ThumbnailList, OutlineTree, AnnotationList, AttachmentList, SearchResultList })
-            ScrollBarHideFix.Attach(list);
+        ScrollBarHideFix.Attach(ThumbnailList);
         SidebarGrip.Resized += (_, width) => AppState.Preferences.SidebarWidthOverride = width;
         SidebarGrip.DoubleTapped += (_, _) =>
         {
@@ -205,22 +207,16 @@ public sealed partial class MainWindow : Window
             }
             CompositionTarget.Rendering += OnRendering;
             _loaded.TrySetResult();
-            RefreshRecentIfShown();
+            ShowCurrentView();
         };
-        SearchBox.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnSearchKeyDown), true);
-        RecentSearchBox.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnRecentSearchKeyDown), true);
-        // Once the results list is scrolled, results listed after that leave it where it is.
-        SearchResultList.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => _searchResultAtTop = false), true);
-        SearchResultList.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => _searchResultAtTop = false), true);
-        SearchResultList.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => _searchResultAtTop = false), true);
         SetupAccelerators();
         // AppState is static: unsubscribed in OnWindowClosed, or it would keep every closed window alive.
         _recentChanged = (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
             _recentStale = true;
-            if (Notification.IsOpen && _missingRecentPath is not null && (!AppState.Preferences.RememberRecent || AppState.Find(_missingRecentPath) is null))
+            if (_overlays?.MessageBar is { IsOpen: true } bar && _missingRecentPath is not null && (!AppState.Preferences.RememberRecent || AppState.Find(_missingRecentPath) is null))
             {
-                Notification.IsOpen = false;
+                bar.IsOpen = false;
                 _missingRecentPath = null;
             }
             RefreshRecentIfShown();
@@ -286,7 +282,7 @@ public sealed partial class MainWindow : Window
             // A new window stays blank for a while after its first frame, which is when Windows sets up showing it. The
             // document waits for that frame, so that this happens while it's laid out and its page drawn, not after.
             // Not for long, in case it doesn't draw (it may have started minimized).
-            await Task.WhenAny(_firstFrame.Task, Task.Delay(100));
+            if (!_firstFrame.Task.IsCompleted) await Task.WhenAny(_firstFrame.Task, Task.Delay(100));
             if (!File.Exists(path))
             {
                 Button? remove = null;
@@ -295,7 +291,7 @@ public sealed partial class MainWindow : Window
                     remove = new Button { Content = Strings.Get("RemoveFromRecentButton") };
                     remove.Click += (_, _) =>
                     {
-                        Notification.IsOpen = false;
+                        CloseNotification();
                         AppState.Remove(path);
                     };
                 }
@@ -434,7 +430,7 @@ public sealed partial class MainWindow : Window
         CancelSearch(clearText: !reloading);
         _annotationScanCts?.Cancel();
         // Its Save as… button is for an attachment of the document being replaced.
-        if (Notification.IsOpen && Notification.Title == BlockedAttachmentTitle) Notification.IsOpen = false;
+        CloseNotificationIf(bar => bar.Title == BlockedAttachmentTitle);
 
         _document = document;
         _password = password;
@@ -448,15 +444,16 @@ public sealed partial class MainWindow : Window
         _entry.Title = encrypted || string.IsNullOrWhiteSpace(document.Info.Title) ? "" : document.Info.Title;
         _entry.LastOpened = DateTimeOffset.Now;
         if (remember && encrypted) AppState.DeleteThumbnail(document.FilePath);
-        if (remember) AppState.Touch(_entry);
 
         _settingsOpen = false;
         StopReloading();
         ShowCurrentView();
-        // Size the sidebar for this document's thumbnails before the viewer lays out, so its
+        // Size the sidebar and update title-bar chrome before the viewer lays out, so the
         // viewport (and the fit-width zoom the first pages render at) doesn't change afterwards.
         _thumbnailRotation = existing?.Rotation ?? 0;
         SetSidebarOpen(AppState.Preferences.SidebarOpen, persist: false);
+        UpdateChrome();
+        UpdateTitle();
         Root.UpdateLayout();
 
         Viewer.SetDocument(document, existing);
@@ -464,20 +461,17 @@ public sealed partial class MainWindow : Window
         SavePendingThumbnail();
         if (previous is not null) ReleaseDocument(previous);
 
-        UpdateChrome();
-        UpdateTitle();
         UpdateZoomText();
-        // The sidebar is filled once the page shows, which it would otherwise hold up; until then, it's empty.
+        // The sidebar, recent-list flush, and file watcher wait until the first page shows.
         ClearThumbnails();
         ClearOutline();
         ClearAttachments();
-        _sidebarToFill = (document, remember && !encrypted);
+        _sidebarToFill = (document, _entry, remember, remember && !encrypted);
         _sidebarTimer.Stop();
         _sidebarTimer.Start();
         _annotations.Clear();
         _annotationItems.Clear();
         _annotationsScanned = false;
-        WatchFile(document);
         Viewer.Focus(FocusState.Programmatic);
     }
 
@@ -494,18 +488,30 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Fills the sidebar for the document <see cref="ShowDocument"/> showed, and does the rest that could wait for its page.</summary>
-    private void FillSidebar()
+    private async void FillSidebar()
     {
         _sidebarTimer.Stop();
         if (_sidebarToFill is not { } fill) return;
         _sidebarToFill = null;
         if (fill.Document != _document) return;
+        bool viewChanged = RememberViewSize();
+        if (fill.Remember) AppState.Touch(fill.Entry);
+        else if (viewChanged) AppState.Save();
+        WatchFile(fill.Document);
+        if (fill.SaveThumbnail) _ = SaveRecentThumbnailAsync(fill.Document, WorkPriority.Background);
+        try
+        {
+            await fill.Document.EnsurePageLabelsAsync();
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+        if (fill.Document != _document) return;
         BuildThumbnails();
         LoadOutline();
         LoadAttachments();
         SelectSidebarTab(AppState.Preferences.SidebarPage);
-        if (fill.SaveThumbnail) _ = SaveRecentThumbnailAsync(fill.Document, WorkPriority.Background);
-        if (RememberViewSize()) AppState.Save();
     }
 
     private void OnSidebarTimerTick(DispatcherQueueTimer sender, object args) => FillSidebar();
@@ -519,6 +525,7 @@ public sealed partial class MainWindow : Window
         _sidebarTimer.Stop();
         if (_sidebarToFill is not { } fill) return;
         _sidebarToFill = null;
+        if (fill.Remember) AppState.Touch(fill.Entry);
         if (fill.SaveThumbnail) _ = SaveRecentThumbnailAsync(fill.Document, WorkPriority.Visible);
     }
 
@@ -565,9 +572,9 @@ public sealed partial class MainWindow : Window
         SavePendingThumbnail();
         ReleaseDocument(document);
         ClearThumbnails();
-        OutlineTree.RootNodes.Clear();
-        AttachmentList.ItemsSource = null;
-        if (Notification.IsOpen && Notification.Title == BlockedAttachmentTitle) Notification.IsOpen = false;
+        ClearOutline();
+        ClearAttachments();
+        CloseNotificationIf(bar => bar.Title == BlockedAttachmentTitle);
         _annotations.Clear();
         _annotationItems.Clear();
         // The start page shows the document's new place in the list, and its picture.
@@ -645,7 +652,7 @@ public sealed partial class MainWindow : Window
             document.Dispose();
             return;
         }
-        if (Notification.IsOpen && Notification.Title == ReloadFailedTitle) Notification.IsOpen = false;
+        CloseNotificationIf(bar => bar.Title == ReloadFailedTitle);
         // Showing the document cancels the search, query included.
         string query = _searchQuery;
         ShowDocument(document, password, reloading: true);
@@ -740,7 +747,7 @@ public sealed partial class MainWindow : Window
         var reload = new Button { Content = Strings.Get("ReloadButton") };
         reload.Click += async (_, _) =>
         {
-            Notification.IsOpen = false;
+            CloseNotification();
             if (_document == document) await ReloadAsync();
         };
         ShowMessage(Strings.Get("ChangedOnDiskTitle"), Strings.Get("ChangedOnDiskMessage"), InfoBarSeverity.Warning, reload);
@@ -908,12 +915,16 @@ public sealed partial class MainWindow : Window
 
     private void OnSearchDebounceTick(DispatcherQueueTimer sender, object args)
     {
+        if (_searchView is null) return;
         // A space typed after the query leaves it as it was: searching again would move back to the page's first result.
-        if (_searchQuery.Length > 0 && SearchBox.Text.Trim() == _searchQuery && CurrentSearchOptions() == _searchOptions) return;
-        StartSearch(SearchBox.Text);
+        if (_searchQuery.Length > 0 && _searchView.Box.Text.Trim() == _searchQuery && CurrentSearchOptions() == _searchOptions) return;
+        StartSearch(_searchView.Box.Text);
     }
     private void OnReloadDebounceTick(DispatcherQueueTimer sender, object args) => OnFileChangedOnDisk();
-    private void OnHintTimerTick(DispatcherQueueTimer sender, object args) => FullscreenHint.Opacity = 0;
+    private void OnHintTimerTick(DispatcherQueueTimer sender, object args)
+    {
+        if (_overlays is not null) _overlays.HintBorder.Opacity = 0;
+    }
 
     /// <summary>Takes over a folder of extracted attachments, deleting it when this window closes.</summary>
     internal void AdoptAttachmentFolder(string dir) => _attachmentFolders.Add(dir);
@@ -1036,22 +1047,13 @@ public sealed partial class MainWindow : Window
     private void UpdateChrome()
     {
         bool showingDocument = _document is not null && !_settingsOpen;
-        bool searching = SearchPanel.Visibility == Visibility.Visible;
+        bool searching = _searchView is { Visibility: Visibility.Visible };
         var visibility = showingDocument ? Visibility.Visible : Visibility.Collapsed;
         ZoomButton.Visibility = visibility;
         AnnotateToggle.Visibility = visibility;
         if (!showingDocument) SetAnnotateOpen(false);
         AppTitleBar.IsPaneToggleButtonVisible = showingDocument && !searching;
         AppTitleBar.IsBackButtonVisible = _settingsOpen || showingDocument && searching;
-        foreach (var item in new MenuFlyoutItemBase[]
-                 {
-                     DocumentSeparator, SaveCopyItem, PrintItem, ViewSeparator, ContinuousItem, DualItem, OddLeftItem,
-                     InvertItem, RotateItem, ModeSeparator, FullscreenItem, PresentItem, InfoSeparator, ReloadItem,
-                     ShowInFolderItem, PropertiesItem, CloseSeparator, CloseItem,
-                 })
-        {
-            item.Visibility = visibility;
-        }
     }
 
     private void UpdateTitle()
@@ -1089,8 +1091,27 @@ public sealed partial class MainWindow : Window
     private void UpdateZoomText()
     {
         ZoomButton.Content = Strings.Format("ZoomPercent", Math.Round(Viewer.Zoom * 100));
-        FitPageItem.IsChecked = Viewer.ZoomMode == ZoomMode.FitPage;
-        FitWidthItem.IsChecked = Viewer.ZoomMode == ZoomMode.FitWidth;
+        if (_zoomMenuFlyout is not null)
+        {
+            _zoomMenuFlyout.FitPage.IsChecked = Viewer.ZoomMode == ZoomMode.FitPage;
+            _zoomMenuFlyout.FitWidth.IsChecked = Viewer.ZoomMode == ZoomMode.FitWidth;
+        }
+    }
+
+    private void OnZoomMenuOpening(object? sender, object e)
+    {
+        if (_zoomMenuFlyout is null)
+        {
+            _zoomMenuFlyout = new ZoomMenuFlyout(this);
+            while (_zoomMenuFlyout.Items.Count > 0)
+            {
+                var item = _zoomMenuFlyout.Items[0];
+                _zoomMenuFlyout.Items.RemoveAt(0);
+                ZoomMenu.Items.Add(item);
+            }
+        }
+        _zoomMenuFlyout.FitPage.IsChecked = Viewer.ZoomMode == ZoomMode.FitPage;
+        _zoomMenuFlyout.FitWidth.IsChecked = Viewer.ZoomMode == ZoomMode.FitWidth;
     }
 
     private void OnViewSettingsChanged()
@@ -1109,23 +1130,56 @@ public sealed partial class MainWindow : Window
 
     private void OnMainMenuOpening(object? sender, object e)
     {
-        ContinuousItem.IsChecked = Viewer.IsContinuous;
-        DualItem.IsChecked = Viewer.IsDual;
-        OddLeftItem.IsChecked = Viewer.OddPagesLeft;
-        OddLeftItem.IsEnabled = Viewer.IsDual;
-        InvertItem.IsChecked = Viewer.IsInverted;
-        CloseItem.Text = Strings.Get(AppState.Preferences.RememberRecent ? "CloseDocument" : "CloseWindow");
-        FullscreenItem.Text = Strings.Get(_fullscreen ? "ExitFullScreen" : "FullScreen");
+        if (_mainMenuFlyout is null)
+        {
+            _mainMenuFlyout = new MainMenuFlyout(this);
+            while (_mainMenuFlyout.Items.Count > 0)
+            {
+                var item = _mainMenuFlyout.Items[0];
+                _mainMenuFlyout.Items.RemoveAt(0);
+                MainMenu.Items.Add(item);
+            }
+        }
+        bool showingDocument = _document is not null && !_settingsOpen;
+        _mainMenuFlyout.SetDocumentItemsVisible(showingDocument);
+        _mainMenuFlyout.Continuous.IsChecked = Viewer.IsContinuous;
+        _mainMenuFlyout.Dual.IsChecked = Viewer.IsDual;
+        _mainMenuFlyout.OddLeft.IsChecked = Viewer.OddPagesLeft;
+        _mainMenuFlyout.OddLeft.IsEnabled = Viewer.IsDual;
+        _mainMenuFlyout.Invert.IsChecked = Viewer.IsInverted;
+        _mainMenuFlyout.CloseMenuItem.Text = Strings.Get(AppState.Preferences.RememberRecent ? "CloseDocument" : "CloseWindow");
+        _mainMenuFlyout.FullscreenMenuItem.Text = Strings.Get(_fullscreen ? "ExitFullScreen" : "FullScreen");
+    }
+
+    private MainWindowOverlays EnsureOverlays()
+    {
+        if (_overlays is not null) return _overlays;
+        _overlays = new MainWindowOverlays(this);
+        Grid.SetRow(_overlays, 0);
+        Grid.SetRowSpan(_overlays, 2);
+        Root.Children.Add(_overlays);
+        return _overlays;
+    }
+
+    private void CloseNotification()
+    {
+        if (_overlays is not null) _overlays.MessageBar.IsOpen = false;
+    }
+
+    private void CloseNotificationIf(Func<InfoBar, bool> predicate)
+    {
+        if (_overlays?.MessageBar is { IsOpen: true } bar && predicate(bar)) bar.IsOpen = false;
     }
 
     private void ShowMessage(string title, string message, InfoBarSeverity severity, ButtonBase? action = null)
     {
         _missingRecentPath = null;
-        Notification.Title = title;
-        Notification.Message = message;
-        Notification.Severity = severity;
-        Notification.ActionButton = action;
-        Notification.IsOpen = true;
+        var notification = EnsureOverlays().MessageBar;
+        notification.Title = title;
+        notification.Message = message;
+        notification.Severity = severity;
+        notification.ActionButton = action;
+        notification.IsOpen = true;
     }
 
     /// <summary>
@@ -1135,11 +1189,13 @@ public sealed partial class MainWindow : Window
     private void UpdateDialogWait()
     {
         var root = Root.XamlRoot;
-        DialogWaitBar.IsOpen = root is not null && Dialogs.IsWaitingForOtherWindow(root);
+        bool waiting = root is not null && Dialogs.IsWaitingForOtherWindow(root);
+        if (!waiting && _overlays is null) return;
+        EnsureOverlays().DialogWait.IsOpen = waiting;
     }
 
     /// <summary>Brings forward the window with the dialog this one's is waiting for.</summary>
-    private void OnShowWaitingDialog(object sender, RoutedEventArgs e)
+    internal void HandleShowWaitingDialog(object sender, RoutedEventArgs e)
     {
         var open = Dialogs.OpenRoot;
         App.OpenWindows.FirstOrDefault(w => w != this && w.Root.XamlRoot == open)?.BringToFront();
@@ -1147,8 +1203,9 @@ public sealed partial class MainWindow : Window
 
     private void ShowHint(string text)
     {
-        FullscreenHintText.Text = text;
-        FullscreenHint.Opacity = 1;
+        var overlays = EnsureOverlays();
+        overlays.HintText.Text = text;
+        overlays.HintBorder.Opacity = 1;
         _hintTimer.Stop();
         _hintTimer.Start();
     }
@@ -1198,12 +1255,71 @@ public sealed partial class MainWindow : Window
         if (sender.SelectedItem is { } item) ShowSidebarPage(item);
     }
 
+    private OutlinePanelView EnsureOutlineView()
+    {
+        if (_outlineView is not null) return _outlineView;
+        _outlineView = new OutlinePanelView(this) { Visibility = Visibility.Collapsed };
+        Grid.SetRow(_outlineView, 1);
+        Sidebar.Children.Add(_outlineView);
+        return _outlineView;
+    }
+
+    private AnnotationsPanelView EnsureAnnotationsView()
+    {
+        if (_annotationsView is not null) return _annotationsView;
+        _annotationsView = new AnnotationsPanelView(this) { Visibility = Visibility.Collapsed };
+        _annotationsView.List.ItemsSource = _annotationItems;
+        Grid.SetRow(_annotationsView, 1);
+        Sidebar.Children.Add(_annotationsView);
+        return _annotationsView;
+    }
+
+    private AttachmentsPanelView EnsureAttachmentsView()
+    {
+        if (_attachmentsView is not null) return _attachmentsView;
+        _attachmentsView = new AttachmentsPanelView(this) { Visibility = Visibility.Collapsed };
+        Grid.SetRow(_attachmentsView, 1);
+        Sidebar.Children.Add(_attachmentsView);
+        return _attachmentsView;
+    }
+
+    private SearchPanelView EnsureSearchView()
+    {
+        if (_searchView is not null) return _searchView;
+        _searchView = new SearchPanelView(this) { Visibility = Visibility.Collapsed };
+        _searchView.Results.ItemsSource = _searchItems;
+        Grid.SetRow(_searchView, 0);
+        Grid.SetRowSpan(_searchView, 2);
+        Sidebar.Children.Add(_searchView);
+        return _searchView;
+    }
+
     private void ShowSidebarPage(SelectorBarItem tab)
     {
         ThumbnailList.Visibility = tab == ThumbnailsTab ? Visibility.Visible : Visibility.Collapsed;
-        OutlineTree.Visibility = tab == OutlineTab ? Visibility.Visible : Visibility.Collapsed;
-        AnnotationsPanel.Visibility = tab == AnnotationsTab ? Visibility.Visible : Visibility.Collapsed;
-        AttachmentList.Visibility = tab == AttachmentsTab ? Visibility.Visible : Visibility.Collapsed;
+        if (tab == OutlineTab)
+        {
+            var view = EnsureOutlineView();
+            PopulateOutlineView(view);
+            view.Visibility = Visibility.Visible;
+        }
+        else if (_outlineView is not null) _outlineView.Visibility = Visibility.Collapsed;
+
+        if (tab == AnnotationsTab)
+        {
+            var view = EnsureAnnotationsView();
+            view.Visibility = Visibility.Visible;
+        }
+        else if (_annotationsView is not null) _annotationsView.Visibility = Visibility.Collapsed;
+
+        if (tab == AttachmentsTab)
+        {
+            var view = EnsureAttachmentsView();
+            PopulateAttachmentsView(view);
+            view.Visibility = Visibility.Visible;
+        }
+        else if (_attachmentsView is not null) _attachmentsView.Visibility = Visibility.Collapsed;
+
         AppState.Preferences.SidebarPage = tab == OutlineTab ? 1 : tab == AnnotationsTab ? 2 : tab == AttachmentsTab ? 3 : 0;
         if (tab == AnnotationsTab) ScanAnnotations();
         if (tab == ThumbnailsTab) SyncThumbnailSelection();
@@ -1237,6 +1353,7 @@ public sealed partial class MainWindow : Window
     {
         var old = _thumbnails;
         _thumbnails = [];
+        _currentThumbnail = null;
         ThumbnailList.ItemsSource = null;
         foreach (var t in old) ReleaseThumbnail(t);
     }
@@ -1294,19 +1411,55 @@ public sealed partial class MainWindow : Window
         try
         {
             int pixelWidth = Math.Max(1, (int)Math.Round(width * raster)), pixelHeight = Math.Max(1, (int)Math.Round(height * raster));
-            foreach (var (supersample, priority) in new[] { (1, WorkPriority.Background), (2, WorkPriority.Idle) })
+            // Reuse an already-rendered full-page bitmap (e.g. page 0 at open) instead of rendering the page again twice.
+            var reused = await Viewer.TryDownsamplePageAsync(item.Index, rotation, inverted, pixelWidth, pixelHeight);
+            if (reused is not null)
             {
-                var region = new RectInt32(0, 0, pixelWidth * supersample, pixelHeight * supersample);
-                using var buffer = await document.RenderAsync(item.Index, fit * raster * supersample, rotation, region, inverted, priority, cts.Token);
-                if (buffer is null || cts.IsCancellationRequested || document != _document) return;
-                // The sharper pass is sampled down to the size of the first here rather than by the image, so it keeps no more pixels than that.
-                var image = await (supersample == 1 ? PageView.ToSourceAsync(buffer) : PageView.ToHalfSourceAsync(buffer));
+                if (cts.IsCancellationRequested || document != _document)
+                {
+                    reused.Dispose();
+                    return;
+                }
+                var image = await PageView.ToSourceAsync(reused);
                 if (cts.IsCancellationRequested || document != _document)
                 {
                     image.Dispose();
                     return;
                 }
                 SetThumbnailImage(item, image);
+                return;
+            }
+            // Pass 1 renders directly into SoftwareBitmap (zero copy). Pass 2 renders 2x for crispness on 1x–1.75x
+            // displays; at 200%+ HiDPI the 1x pass is already at 2x+ DIPs so skip 4x oversampling.
+            var region1 = new RectInt32(0, 0, pixelWidth, pixelHeight);
+            var bitmap1 = await document.RenderToSoftwareBitmapAsync(item.Index, fit * raster, rotation, region1, inverted, WorkPriority.Background, cts.Token, cachePage: false);
+            if (bitmap1 is null) return;
+            if (cts.IsCancellationRequested || document != _document)
+            {
+                bitmap1.Dispose();
+                return;
+            }
+            var image1 = await PageView.ToSourceAsync(bitmap1);
+            if (cts.IsCancellationRequested || document != _document)
+            {
+                image1.Dispose();
+                return;
+            }
+            SetThumbnailImage(item, image1);
+
+            if (raster < 2)
+            {
+                var region2 = new RectInt32(0, 0, pixelWidth * 2, pixelHeight * 2);
+                using var buffer = await document.RenderAsync(item.Index, fit * raster * 2, rotation, region2, inverted, WorkPriority.Idle, cts.Token, cachePage: false);
+                if (buffer is null || cts.IsCancellationRequested || document != _document) return;
+                // The sharper pass is sampled down to the size of the first here rather than by the image, so it keeps no more pixels than that.
+                var image2 = await PageView.ToHalfSourceAsync(buffer);
+                if (cts.IsCancellationRequested || document != _document)
+                {
+                    image2.Dispose();
+                    return;
+                }
+                SetThumbnailImage(item, image2);
             }
         }
         // COMException: the upload failed, so the slot keeps its blank page (or the first pass).
@@ -1346,9 +1499,15 @@ public sealed partial class MainWindow : Window
         _syncingThumbnails = true;
         ThumbnailList.SelectedIndex = page;
         _syncingThumbnails = false;
-        foreach (var t in _thumbnails) t.IsCurrent = t.Index == page;
+        var next = _thumbnails[page];
+        if (_currentThumbnail != next)
+        {
+            if (_currentThumbnail is not null) _currentThumbnail.IsCurrent = false;
+            next.IsCurrent = true;
+            _currentThumbnail = next;
+        }
         if (_sidebarOpen && ThumbnailList.Visibility == Visibility.Visible)
-            ThumbnailList.ScrollIntoView(_thumbnails[page]);
+            ThumbnailList.ScrollIntoView(next);
     }
 
     private void OnThumbnailClick(object sender, ItemClickEventArgs e)
@@ -1362,7 +1521,9 @@ public sealed partial class MainWindow : Window
 
     private void ClearOutline()
     {
-        OutlineTree.RootNodes.Clear();
+        _outlineData = null;
+        _outlinePopulated = false;
+        _outlineView?.Tree.RootNodes.Clear();
         _hasOutline = false;
         OutlineTab.Visibility = Visibility.Collapsed;
     }
@@ -1376,33 +1537,45 @@ public sealed partial class MainWindow : Window
         {
             var outline = await document.GetOutlineAsync();
             if (document != _document) return;
-            int total = 0;
-            TreeViewNode Build(OutlineItem item)
-            {
-                total++;
-                string page = item.Destination is { IsInternal: true } d ? document.GetPageLabel(d.PageIndex) : "";
-                var node = new TreeViewNode { Content = new OutlineEntry(item.Title, page, item.Destination) };
-                foreach (var child in item.Children) node.Children.Add(Build(child));
-                return node;
-            }
-            foreach (var item in outline) OutlineTree.RootNodes.Add(Build(item));
-            if (total <= 40)
-            {
-                foreach (var node in OutlineTree.RootNodes) node.IsExpanded = true;
-            }
+            _outlineData = outline;
+            _outlinePopulated = false;
             _hasOutline = outline.Count > 0;
             OutlineTab.Visibility = _hasOutline ? Visibility.Visible : Visibility.Collapsed;
             if (_hasOutline && AppState.Preferences.SidebarPage == 1) SelectSidebarTab(1);
+            else if (_outlineView is { Visibility: Visibility.Visible } view) PopulateOutlineView(view);
         }
         catch (ObjectDisposedException)
         {
         }
     }
 
+    private void PopulateOutlineView(OutlinePanelView view)
+    {
+        if (_outlinePopulated || _document is null) return;
+        _outlinePopulated = true;
+        view.Tree.RootNodes.Clear();
+        if (_outlineData is not { Count: > 0 } outline) return;
+        var document = _document;
+        int total = 0;
+        TreeViewNode Build(OutlineItem item)
+        {
+            total++;
+            string page = item.Destination is { IsInternal: true } d ? document.GetPageLabel(d.PageIndex) : "";
+            var node = new TreeViewNode { Content = new OutlineEntry(item.Title, page, item.Destination) };
+            foreach (var child in item.Children) node.Children.Add(Build(child));
+            return node;
+        }
+        foreach (var item in outline) view.Tree.RootNodes.Add(Build(item));
+        if (total <= 40)
+        {
+            foreach (var node in view.Tree.RootNodes) node.IsExpanded = true;
+        }
+    }
+
     public static string OutlineTitle(object content) => (content as OutlineEntry)?.Title ?? "";
     public static string OutlinePage(object content) => (content as OutlineEntry)?.Page ?? "";
 
-    private void OnOutlineInvoked(TreeView sender, TreeViewItemInvokedEventArgs args)
+    internal void HandleOutlineInvoked(TreeView sender, TreeViewItemInvokedEventArgs args)
     {
         if (args.InvokedItem is TreeViewNode { Content: OutlineEntry { Destination: { } destination } })
         {
@@ -1461,15 +1634,16 @@ public sealed partial class MainWindow : Window
                 _annotationItems.Add(new AnnotationItem(a, _document.GetPageLabel(page)));
             }
         }
-        AnnotationsEmpty.Visibility = _annotationItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_annotationsView is not null)
+            _annotationsView.Empty.Visibility = _annotationItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void OnAnnotationClick(object sender, ItemClickEventArgs e)
+    internal void HandleAnnotationClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is AnnotationItem item) Viewer.RevealAnnotation(item.Annotation);
     }
 
-    private void OnAnnotationRightTapped(object sender, RightTappedRoutedEventArgs e)
+    internal void HandleAnnotationRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
         if (sender is not FrameworkElement { DataContext: AnnotationItem item } element) return;
         var menu = new MenuFlyout();
@@ -1487,7 +1661,9 @@ public sealed partial class MainWindow : Window
 
     private void ClearAttachments()
     {
-        AttachmentList.ItemsSource = null;
+        _attachmentData = null;
+        _attachmentsPopulated = false;
+        if (_attachmentsView is not null) _attachmentsView.List.ItemsSource = null;
         _hasAttachments = false;
         AttachmentsTab.Visibility = Visibility.Collapsed;
     }
@@ -1501,22 +1677,31 @@ public sealed partial class MainWindow : Window
         {
             var attachments = await document.GetAttachmentsAsync();
             if (document != _document) return;
-            AttachmentList.ItemsSource = attachments.Select(a => new AttachmentItem(document, a)).ToList();
+            _attachmentData = attachments.Select(a => new AttachmentItem(document, a)).ToList();
+            _attachmentsPopulated = false;
             _hasAttachments = attachments.Count > 0;
             AttachmentsTab.Visibility = _hasAttachments ? Visibility.Visible : Visibility.Collapsed;
             if (_hasAttachments && AppState.Preferences.SidebarPage == 3) SelectSidebarTab(3);
+            else if (_attachmentsView is { Visibility: Visibility.Visible } view) PopulateAttachmentsView(view);
         }
         catch (ObjectDisposedException)
         {
         }
     }
 
-    private void OnAttachmentClick(object sender, ItemClickEventArgs e)
+    private void PopulateAttachmentsView(AttachmentsPanelView view)
+    {
+        if (_attachmentsPopulated) return;
+        _attachmentsPopulated = true;
+        view.List.ItemsSource = _attachmentData;
+    }
+
+    internal void HandleAttachmentClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is AttachmentItem item) OpenAttachment(item);
     }
 
-    private void OnAttachmentRightTapped(object sender, RightTappedRoutedEventArgs e)
+    internal void HandleAttachmentRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
         if (sender is not FrameworkElement { DataContext: AttachmentItem item } element) return;
         var menu = new MenuFlyout();
@@ -1544,7 +1729,7 @@ public sealed partial class MainWindow : Window
             var save = new Button { Content = Strings.Get("SaveAs") };
             save.Click += (_, _) =>
             {
-                Notification.IsOpen = false;
+                CloseNotification();
                 SaveAttachment(item);
             };
             string saveName = LaunchPolicy.SaveFileName(name);
@@ -1642,7 +1827,9 @@ public sealed partial class MainWindow : Window
 
     // ================================================================ search
 
-    private void OnSearchTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    internal void ClearSearchResultAtTop() => _searchResultAtTop = false;
+
+    internal void HandleSearchTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
         _searchDebounce.Stop();
@@ -1667,7 +1854,7 @@ public sealed partial class MainWindow : Window
         return delay;
     }
 
-    private void OnSearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    internal void HandleSearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
         _searchDebounce.Stop();
         // Enter submits the query whether or not Shift is down, so Shift+Enter is told apart here.
@@ -1676,7 +1863,7 @@ public sealed partial class MainWindow : Window
         else StartSearch(args.QueryText);
     }
 
-    private void OnSearchKeyDown(object sender, KeyRoutedEventArgs e)
+    internal void HandleSearchKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key == VirtualKey.Escape)
         {
@@ -1688,7 +1875,7 @@ public sealed partial class MainWindow : Window
 
     private static bool IsShiftDown() => Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
 
-    private void OnSearchOptionChanged(object sender, RoutedEventArgs e)
+    internal void HandleSearchOptionChanged(object sender, RoutedEventArgs e)
     {
         if (!string.IsNullOrEmpty(_searchQuery)) StartSearch(_searchQuery);
     }
@@ -1700,23 +1887,25 @@ public sealed partial class MainWindow : Window
         if (_document is null || _searchQuery.Length == 0) ClearSearchResults();
         if (_document is null) return;
         ShowSearchPanel();
+        var searchView = EnsureSearchView();
         if (string.IsNullOrEmpty(_searchQuery))
         {
-            SearchStatus.Text = "";
+            searchView.Status.Text = "";
             return;
         }
         var cts = _searchCts = new CancellationTokenSource();
         var document = _document;
-        SearchStatus.Text = Strings.Get("Searching");
+        searchView.Status.Text = Strings.Get("Searching");
         var options = _searchOptions = CurrentSearchOptions();
         _searchResultsStale = true;
         int start = Viewer.CurrentPage;
         // Results wait in pending to be listed in batches.
         int found = 0, fromStart = 0;
         // Rows a full list shows: a list item is at least 40 high.
-        int screenful = (int)(SearchResultList.ActualHeight / 40) + 1;
+        int screenful = (int)(searchView.Results.ActualHeight / 40) + 1;
         var pending = new List<SearchItem>();
-        long started = Environment.TickCount64, yielded = started, listed = started;
+        long started = Environment.TickCount64, yielded = started, listed = started, statusUpdated = started;
+        int lastStatusFound = -1;
         try
         {
             // Pages are searched on another thread; those it has searched are taken here without waiting.
@@ -1745,7 +1934,12 @@ public sealed partial class MainWindow : Window
                     ListSearchResults(pending, start);
                     listed = Environment.TickCount64;
                 }
-                SearchStatus.Text = ResultText(found) + "…";
+                if (found != lastStatusFound && (lastStatusFound < 0 || now - statusUpdated >= 50))
+                {
+                    searchView.Status.Text = ResultText(found) + "…";
+                    lastStatusFound = found;
+                    statusUpdated = now;
+                }
                 // Pages read by an earlier search are searched faster than they're listed; let the window draw and take
                 // input now and then, and after updating the list, which takes it a while.
                 if (listing || Environment.TickCount64 - yielded > 30)
@@ -1758,7 +1952,7 @@ public sealed partial class MainWindow : Window
             ListSearchResults(pending, start);
             // Nothing from the current page on: wrap round to the first.
             if (_searchIndex < 0 && _searchItems.Count > 0) SelectSearchResult(0);
-            SearchStatus.Text = found == 0 ? Strings.Get("NoResults") : ResultText(found);
+            searchView.Status.Text = found == 0 ? Strings.Get("NoResults") : ResultText(found);
         }
         catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
         {
@@ -1780,9 +1974,12 @@ public sealed partial class MainWindow : Window
         if (_searchIndex >= 0)
         {
             // The list forgets its selection when reset.
-            SearchResultList.SelectedIndex = _searchIndex;
-            // Results listed after the current one let it scroll further up.
-            if (_searchResultAtTop) SearchResultList.ScrollIntoView(_searchItems[_searchIndex], ScrollIntoViewAlignment.Leading);
+            if (_searchView is not null)
+            {
+                _searchView.Results.SelectedIndex = _searchIndex;
+                // Results listed after the current one let it scroll further up.
+                if (_searchResultAtTop) _searchView.Results.ScrollIntoView(_searchItems[_searchIndex], ScrollIntoViewAlignment.Leading);
+            }
             return;
         }
         for (int i = first; i < _searchItems.Count; i++)
@@ -1790,7 +1987,7 @@ public sealed partial class MainWindow : Window
             if (_searchItems[i].Hit.PageIndex < start) continue;
             SelectSearchResult(i);
             // At the top, with the results after it below, rather than at the bottom as the last one listed so far.
-            SearchResultList.ScrollIntoView(_searchItems[i], ScrollIntoViewAlignment.Leading);
+            _searchView?.Results.ScrollIntoView(_searchItems[i], ScrollIntoViewAlignment.Leading);
             _searchResultAtTop = true;
             break;
         }
@@ -1810,7 +2007,7 @@ public sealed partial class MainWindow : Window
     private SearchOptions CurrentSearchOptions()
     {
         var prefs = AppState.Preferences;
-        return (MatchCaseToggle.IsChecked == true ? SearchOptions.MatchCase : 0) | (WholeWordToggle.IsChecked == true ? SearchOptions.WholeWords : 0)
+        return (_searchView?.MatchCase.IsChecked == true ? SearchOptions.MatchCase : 0) | (_searchView?.WholeWord.IsChecked == true ? SearchOptions.WholeWords : 0)
             | (prefs.SearchAnyQuote ? SearchOptions.AnyQuote : 0) | (prefs.SearchAnyDash ? SearchOptions.AnyDash : 0)
             | (prefs.SearchJoinHyphenated ? SearchOptions.JoinHyphenated : 0);
     }
@@ -1823,11 +2020,14 @@ public sealed partial class MainWindow : Window
         if (!_sidebarOpen) SetSidebarOpen(true, persist: false);
         // Results need more room than the thumbnails.
         SidebarColumn.Width = new GridLength(Math.Max(SidebarWidth(), SearchSidebarWidth));
-        SearchPanel.Visibility = Visibility.Visible;
+        EnsureSearchView().Visibility = Visibility.Visible;
         SidebarSelector.Visibility = Visibility.Collapsed;
         AppTitleBar.IsPaneToggleButtonVisible = false;
         AppTitleBar.IsBackButtonVisible = true;
-        ThumbnailList.Visibility = OutlineTree.Visibility = AnnotationsPanel.Visibility = AttachmentList.Visibility = Visibility.Collapsed;
+        ThumbnailList.Visibility = Visibility.Collapsed;
+        if (_outlineView is not null) _outlineView.Visibility = Visibility.Collapsed;
+        if (_annotationsView is not null) _annotationsView.Visibility = Visibility.Collapsed;
+        if (_attachmentsView is not null) _attachmentsView.Visibility = Visibility.Collapsed;
         ReadSearchText();
     }
 
@@ -1859,9 +2059,12 @@ public sealed partial class MainWindow : Window
         _searchDebounce.Stop();
         ClearSearchResults();
         _searchQuery = "";
-        if (clearText) SearchBox.Text = "";
-        SearchStatus.Text = "";
-        SearchPanel.Visibility = Visibility.Collapsed;
+        if (_searchView is not null)
+        {
+            if (clearText) _searchView.Box.Text = "";
+            _searchView.Status.Text = "";
+            _searchView.Visibility = Visibility.Collapsed;
+        }
         SidebarSelector.Visibility = Visibility.Visible;
         AppTitleBar.IsBackButtonVisible = false;
         AppTitleBar.IsPaneToggleButtonVisible = _document is not null;
@@ -1886,8 +2089,11 @@ public sealed partial class MainWindow : Window
         if (_searchIndex >= 0 && _searchIndex < _searchItems.Count) _searchItems[_searchIndex].IsCurrent = false;
         _searchIndex = index;
         _searchItems[index].IsCurrent = true;
-        SearchResultList.SelectedIndex = index;
-        SearchResultList.ScrollIntoView(_searchItems[index]);
+        if (_searchView is not null)
+        {
+            _searchView.Results.SelectedIndex = index;
+            _searchView.Results.ScrollIntoView(_searchItems[index]);
+        }
         Viewer.ShowSearchHit(_searchItems[index].Hit);
     }
 
@@ -1899,15 +2105,15 @@ public sealed partial class MainWindow : Window
         SelectSearchResult(next);
     }
 
-    private void OnSearchResultClick(object sender, ItemClickEventArgs e)
+    internal void HandleSearchResultClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is SearchItem item) SelectSearchResult(_searchItems.IndexOf(item));
     }
 
-    private void OnNextResult(object sender, RoutedEventArgs e) => MoveSearch(+1);
-    private void OnPreviousResult(object sender, RoutedEventArgs e) => MoveSearch(-1);
+    internal void HandleNextResult(object sender, RoutedEventArgs e) => MoveSearch(+1);
+    internal void HandlePreviousResult(object sender, RoutedEventArgs e) => MoveSearch(-1);
 
-    private void OnSearchContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    internal void HandleSearchContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (args.InRecycleQueue || args.Item is not SearchItem item) return;
         if (args.ItemContainer.ContentTemplateRoot is not Grid grid || grid.Children[0] is not TextBlock text) return;
@@ -1921,10 +2127,10 @@ public sealed partial class MainWindow : Window
 
     // ================================================================ zoom
 
-    private void OnFitPage(object sender, RoutedEventArgs e) => Viewer.SetZoomMode(ZoomMode.FitPage);
-    private void OnFitWidth(object sender, RoutedEventArgs e) => Viewer.SetZoomMode(ZoomMode.FitWidth);
+    internal void HandleFitPage(object sender, RoutedEventArgs e) => Viewer.SetZoomMode(ZoomMode.FitPage);
+    internal void HandleFitWidth(object sender, RoutedEventArgs e) => Viewer.SetZoomMode(ZoomMode.FitWidth);
 
-    private void OnZoomPreset(object sender, RoutedEventArgs e)
+    internal void HandleZoomPreset(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: string tag } && double.TryParse(tag, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var zoom))
             Viewer.SetZoom(zoom);
@@ -1932,7 +2138,7 @@ public sealed partial class MainWindow : Window
 
     // ================================================================ menu commands
 
-    private async void OnOpen(object sender, RoutedEventArgs e) => await PickAndOpenAsync();
+    internal async void HandleOpen(object sender, RoutedEventArgs e) => await PickAndOpenAsync();
 
     private async Task PickAndOpenAsync()
     {
@@ -1946,9 +2152,9 @@ public sealed partial class MainWindow : Window
         if (result is not null) await OpenAsync(result.Path);
     }
 
-    private void OnNewWindow(object sender, RoutedEventArgs e) => new MainWindow().Activate();
+    internal void HandleNewWindow(object sender, RoutedEventArgs e) => new MainWindow().Activate();
 
-    private async void OnSaveCopy(object sender, RoutedEventArgs e) => await SaveCopyAsync();
+    internal async void HandleSaveCopy(object sender, RoutedEventArgs e) => await SaveCopyAsync();
 
     /// <summary>
     /// Saves the document under a new name, leaving the original untouched unless it's picked on
@@ -2014,7 +2220,7 @@ public sealed partial class MainWindow : Window
             full.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(temp)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
     }
 
-    private async void OnPrint(object sender, RoutedEventArgs e)
+    internal async void HandlePrint(object sender, RoutedEventArgs e)
     {
         // One at a time: a second, asked for while the first waits for another window's dialog, would be dropped anyway.
         if (_document is null || _printDialog is not null) return;
@@ -2069,15 +2275,15 @@ public sealed partial class MainWindow : Window
         CheckPendingReload();
     }
 
-    private void OnToggleContinuous(object sender, RoutedEventArgs e) => Viewer.SetContinuous(ContinuousItem.IsChecked);
-    private void OnToggleDual(object sender, RoutedEventArgs e) => Viewer.SetDual(DualItem.IsChecked);
-    private void OnToggleOddLeft(object sender, RoutedEventArgs e) => Viewer.SetOddPagesLeft(OddLeftItem.IsChecked);
-    private void OnToggleInvert(object sender, RoutedEventArgs e) => Viewer.SetInverted(InvertItem.IsChecked);
-    private void OnRotateLeft(object sender, RoutedEventArgs e) => Viewer.Rotate(-90);
-    private void OnRotateRight(object sender, RoutedEventArgs e) => Viewer.Rotate(90);
-    private void OnToggleFullscreen(object sender, RoutedEventArgs e) => SetFullscreen(!_fullscreen);
-    private void OnPresent(object sender, RoutedEventArgs e) => SetPresenting(true);
-    private async void OnReload(object sender, RoutedEventArgs e) => await ReloadIfAllowedAsync();
+    internal void HandleToggleContinuous(object sender, RoutedEventArgs e) => Viewer.SetContinuous(_mainMenuFlyout?.Continuous.IsChecked == true);
+    internal void HandleToggleDual(object sender, RoutedEventArgs e) => Viewer.SetDual(_mainMenuFlyout?.Dual.IsChecked == true);
+    internal void HandleToggleOddLeft(object sender, RoutedEventArgs e) => Viewer.SetOddPagesLeft(_mainMenuFlyout?.OddLeft.IsChecked == true);
+    internal void HandleToggleInvert(object sender, RoutedEventArgs e) => Viewer.SetInverted(_mainMenuFlyout?.Invert.IsChecked == true);
+    internal void HandleRotateLeft(object sender, RoutedEventArgs e) => Viewer.Rotate(-90);
+    internal void HandleRotateRight(object sender, RoutedEventArgs e) => Viewer.Rotate(90);
+    internal void HandleToggleFullscreen(object sender, RoutedEventArgs e) => SetFullscreen(!_fullscreen);
+    internal void HandlePresent(object sender, RoutedEventArgs e) => SetPresenting(true);
+    internal async void HandleReload(object sender, RoutedEventArgs e) => await ReloadIfAllowedAsync();
 
     private async Task ReloadIfAllowedAsync()
     {
@@ -2085,7 +2291,7 @@ public sealed partial class MainWindow : Window
         await ReloadAsync();
     }
 
-    private void OnShowInFolder(object sender, RoutedEventArgs e)
+    internal void HandleShowInFolder(object sender, RoutedEventArgs e)
     {
         if (_document is not null) ShowInFolder(_document.FilePath);
     }
@@ -2101,17 +2307,17 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void OnCloseDocument(object sender, RoutedEventArgs e) => CloseDocument();
+    internal void HandleCloseDocument(object sender, RoutedEventArgs e) => CloseDocument();
 
-    private async void OnProperties(object sender, RoutedEventArgs e)
+    internal async void HandleProperties(object sender, RoutedEventArgs e)
     {
         if (_document is null) return;
         await Dialogs.ShowPropertiesAsync(Root.XamlRoot, _document);
     }
 
-    private void OnSettings(object sender, RoutedEventArgs e) => ShowSettings();
-    private async void OnShortcuts(object sender, RoutedEventArgs e) => await Dialogs.ShowShortcutsAsync(Root.XamlRoot);
-    private async void OnAbout(object sender, RoutedEventArgs e) => await Dialogs.ShowAboutAsync(Root.XamlRoot);
+    internal void HandleSettings(object sender, RoutedEventArgs e) => ShowSettings();
+    internal async void HandleShortcuts(object sender, RoutedEventArgs e) => await Dialogs.ShowShortcutsAsync(Root.XamlRoot);
+    internal async void HandleAbout(object sender, RoutedEventArgs e) => await Dialogs.ShowAboutAsync(Root.XamlRoot);
 
     // ================================================================ settings
 
@@ -2160,7 +2366,21 @@ public sealed partial class MainWindow : Window
     {
         // Not loaded until Settings first opens.
         if (_settingsView is not null) _settingsView.Visibility = _settingsOpen ? Visibility.Visible : Visibility.Collapsed;
-        StartView.Visibility = !_settingsOpen && _document is null && !_hideStartPage ? Visibility.Visible : Visibility.Collapsed;
+        bool showStart = !_settingsOpen && _document is null && !_hideStartPage;
+        if (showStart)
+        {
+            if (_startView is null)
+            {
+                _startView = new StartPage(this);
+                Grid.SetRow(_startView, 1);
+                Root.Children.Insert(Root.Children.IndexOf(DocumentLayout), _startView);
+            }
+            _startView.Visibility = Visibility.Visible;
+        }
+        else if (_startView is not null)
+        {
+            _startView.Visibility = Visibility.Collapsed;
+        }
         DocumentLayout.Visibility = !_settingsOpen && _document is not null ? Visibility.Visible : Visibility.Collapsed;
         RefreshRecentIfShown();
     }
@@ -2184,7 +2404,7 @@ public sealed partial class MainWindow : Window
         else
         {
             SetSidebarOpen(_sidebarBeforeFullscreen, persist: false);
-            FullscreenHint.Opacity = 0;
+            if (_overlays is not null) _overlays.HintBorder.Opacity = 0;
         }
     }
 
@@ -2213,83 +2433,9 @@ public sealed partial class MainWindow : Window
 
     private void RefreshRecentIfShown()
     {
-        if (_recentStale && StartView.Visibility == Visibility.Visible) RefreshRecent();
-    }
-
-    private void RefreshRecent()
-    {
+        if (!_recentStale || _startView is not { Visibility: Visibility.Visible }) return;
         _recentStale = false;
-        var recent = AppState.Preferences.RememberRecent ? AppState.Recent : [];
-        _recentItems = recent.Select(r => new RecentItem(r)).ToList();
-        bool any = _recentItems.Count > 0;
-        EmptyState.Visibility = any ? Visibility.Collapsed : Visibility.Visible;
-        RecentHeader.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
-        FilterRecent();
-        foreach (var item in _recentItems) LoadRecentThumbnail(item);
-    }
-
-    /// <summary>Shows the recent documents whose name or path contains every word typed in the search box.</summary>
-    private void FilterRecent()
-    {
-        var terms = RecentSearchBox.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var matches = terms.Length == 0
-            ? _recentItems
-            : _recentItems.Where(item => terms.All(t =>
-                item.Name.Contains(t, StringComparison.CurrentCultureIgnoreCase) || item.Path.Contains(t, StringComparison.CurrentCultureIgnoreCase))).ToList();
-        // Sync in place so only cards entering or leaving the filter animate; replacing ItemsSource replays every card's entrance on each keystroke.
-        for (int i = _recentMatches.Count - 1; i >= 0; i--)
-            if (!matches.Contains(_recentMatches[i])) _recentMatches.RemoveAt(i);
-        for (int i = 0; i < matches.Count; i++)
-            if (i == _recentMatches.Count || _recentMatches[i] != matches[i]) _recentMatches.Insert(i, matches[i]);
-        RecentGrid.Visibility = matches.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        RecentNoMatches.Visibility = _recentItems.Count > 0 && matches.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    /// <summary>Smallest card slot, margin included; spare row width is shared out between the columns.</summary>
-    private const double RecentCardMinWidth = 176;
-
-    private void OnRecentGridSizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (RecentGrid.ItemsPanelRoot is not ItemsWrapGrid panel) return;
-        double available = e.NewSize.Width - RecentGrid.Padding.Left - RecentGrid.Padding.Right;
-        if (available <= 0) return;
-        int columns = Math.Max(1, (int)(available / RecentCardMinWidth));
-        // Rounded down so sub-pixel layout rounding can't push the last column onto the next row.
-        panel.ItemWidth = Math.Floor(available / columns);
-    }
-
-    private void OnRecentSearchTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => FilterRecent();
-
-    // Enter opens the first match.
-    private async void OnRecentSearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
-    {
-        if (_recentMatches.Count > 0) await OpenAsync(_recentMatches[0].Path);
-    }
-
-    private void OnRecentSearchKeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key != VirtualKey.Escape || string.IsNullOrEmpty(RecentSearchBox.Text)) return;
-        RecentSearchBox.Text = "";
-        e.Handled = true;
-    }
-
-    private static async void LoadRecentThumbnail(RecentItem item)
-    {
-        try
-        {
-            string path = item.Entry.ThumbnailPath;
-            if (!File.Exists(path)) return;
-            var bytes = await File.ReadAllBytesAsync(path);
-            using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
-            await stream.WriteAsync(bytes.AsBuffer());
-            stream.Seek(0);
-            var bitmap = new BitmapImage();
-            await bitmap.SetSourceAsync(stream);
-            item.Thumbnail = bitmap;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException)
-        {
-        }
+        _startView.Refresh();
     }
 
     private async Task SaveRecentThumbnailAsync(PdfDocument document, WorkPriority priority)
@@ -2302,32 +2448,40 @@ public sealed partial class MainWindow : Window
             const int width = 300;
             double scale = width / size.Width;
             // Cropped for very tall pages; the card only shows the top anyway.
-            var region = new RectInt32(0, 0, width, (int)Math.Clamp(Math.Round(size.Height * scale), 1, 2 * width));
-            using var buffer = await document.RenderAsync(0, scale, 0, region, false, priority, CancellationToken.None);
-            // The list may have been cleared while the page rendered.
-            if (buffer is null || AppState.Find(document.FilePath) is null) return;
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            using var file = new Windows.Storage.Streams.InMemoryRandomAccessStream();
-            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, file);
-            encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)buffer.Width, (uint)buffer.Height, 96, 96,
-                buffer.Span.ToArray());
-            await encoder.FlushAsync();
-            var bytes = new byte[file.Size];
-            file.Seek(0);
-            await file.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, Windows.Storage.Streams.InputStreamOptions.None);
-            await File.WriteAllBytesAsync(path, bytes);
+            int height = (int)Math.Clamp(Math.Round(size.Height * scale), 1, 2 * width);
+            var bitmap = document == _document
+                ? await Viewer.TryDownsamplePageAsync(0, 0, false, width, height)
+                : null;
+            if (bitmap is null)
+            {
+                var region = new RectInt32(0, 0, width, height);
+                bitmap = await document.RenderToSoftwareBitmapAsync(0, scale, 0, region, false, priority, CancellationToken.None, cachePage: false);
+            }
+            if (bitmap is null) return;
+            using (bitmap)
+            {
+                // The list may have been cleared while the page rendered.
+                if (AppState.Find(document.FilePath) is null) return;
+                await Task.Run(async () =>
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    using var file = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+                    var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, file);
+                    encoder.SetSoftwareBitmap(bitmap);
+                    await encoder.FlushAsync();
+                    var bytes = new byte[file.Size];
+                    file.Seek(0);
+                    await file.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, Windows.Storage.Streams.InputStreamOptions.None);
+                    await File.WriteAllBytesAsync(path, bytes);
+                });
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException or COMException)
         {
         }
     }
 
-    private async void OnRecentClick(object sender, ItemClickEventArgs e)
-    {
-        if (e.ClickedItem is RecentItem item) await OpenAsync(item.Path);
-    }
-
-    private void OnRecentRightTapped(object sender, RightTappedRoutedEventArgs e)
+    internal void HandleRecentRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
         if (sender is not FrameworkElement { DataContext: RecentItem item } element) return;
         var menu = new MenuFlyout();
@@ -2353,7 +2507,7 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private async void OnClearRecent(object sender, RoutedEventArgs e)
+    internal async void HandleClearRecent(object sender, RoutedEventArgs e)
     {
         var dialog = Dialogs.Create(Root.XamlRoot);
         dialog.Title = Strings.Get("ClearRecentTitle");
@@ -2412,7 +2566,7 @@ public sealed partial class MainWindow : Window
         Add(VirtualKey.W, Ctrl, CloseDocument, true);
         Add(VirtualKey.S, Ctrl, () => _ = SaveCopyAsync(), true);
         Add(VirtualKey.S, Ctrl | Shift, () => _ = SaveCopyAsync(), true);
-        Add(VirtualKey.P, Ctrl, () => OnPrint(this, new RoutedEventArgs()), true);
+        Add(VirtualKey.P, Ctrl, () => HandlePrint(this, new RoutedEventArgs()), true);
         Add(VirtualKey.P, Ctrl | Shift, () => _ = PrintWithSystemDialogAsync(), true);
         Add(VirtualKey.F, Ctrl, FocusSearch, true);
         Add(VirtualKey.F3, None, () => MoveSearch(+1), true);
@@ -2434,16 +2588,16 @@ public sealed partial class MainWindow : Window
         Add(VirtualKey.Right, Ctrl, () => Viewer.Rotate(90), false);
         Add(VirtualKey.I, Ctrl, () => Viewer.SetInverted(!Viewer.IsInverted), false);
         Add(VirtualKey.R, Ctrl, () => _ = ReloadIfAllowedAsync(), true);
-        Add(VirtualKey.Enter, VirtualKeyModifiers.Menu, () => OnProperties(this, new RoutedEventArgs()), true);
+        Add(VirtualKey.Enter, VirtualKeyModifiers.Menu, () => HandleProperties(this, new RoutedEventArgs()), true);
         Add(VirtualKey.H, Ctrl, () => Viewer.HighlightSelection(), false);
-        Add(VirtualKey.A, Ctrl | Shift, () => { if (!_presenting) SetAnnotateOpen(AnnotateBar.Visibility != Visibility.Visible); }, false);
+        Add(VirtualKey.A, Ctrl | Shift, () => { if (!_presenting) SetAnnotateOpen(!IsAnnotateOpen); }, false);
         // Text boxes keep these for their own text.
         Add(VirtualKey.Z, Ctrl, Viewer.Undo, false);
         Add(VirtualKey.Y, Ctrl, Viewer.Redo, false);
         Add(VirtualKey.Z, Ctrl | Shift, Viewer.Redo, false);
-        Add((VirtualKey)191, Ctrl | Shift, () => OnShortcuts(this, new RoutedEventArgs()), true);
-        Add(VirtualKey.F1, None, () => OnShortcuts(this, new RoutedEventArgs()), true);
-        Add((VirtualKey)188, Ctrl, () => OnSettings(this, new RoutedEventArgs()), true);
+        Add((VirtualKey)191, Ctrl | Shift, () => HandleShortcuts(this, new RoutedEventArgs()), true);
+        Add(VirtualKey.F1, None, () => HandleShortcuts(this, new RoutedEventArgs()), true);
+        Add((VirtualKey)188, Ctrl, () => HandleSettings(this, new RoutedEventArgs()), true);
         Add(VirtualKey.Escape, None, () =>
         {
             if (_settingsOpen) CloseSettings();
@@ -2480,17 +2634,16 @@ public sealed partial class MainWindow : Window
         if (_document is null)
         {
             // On the start page, search the recent documents instead.
-            if (RecentHeader.Visibility != Visibility.Visible) return;
-            RecentSearchBox.Focus(FocusState.Keyboard);
-            if (RecentSearchBox.FindDescendant<TextBox>() is { } recentBox) recentBox.SelectAll();
+            _startView?.FocusSearch();
             return;
         }
         // Selected text becomes the query, as in browsers.
         if (!await SearchForSelectionAsync()) return;
         ShowSearchPanel();
-        SearchBox.UpdateLayout();
-        SearchBox.Focus(FocusState.Keyboard);
-        if (SearchBox.FindDescendant<TextBox>() is { } box) box.SelectAll();
+        var box = EnsureSearchView().Box;
+        box.UpdateLayout();
+        box.Focus(FocusState.Keyboard);
+        if (box.FindDescendant<TextBox>() is { } inner) inner.SelectAll();
     }
 
     /// <summary>
@@ -2505,7 +2658,7 @@ public sealed partial class MainWindow : Window
         string query = await Viewer.GetSelectedQueryAsync(options);
         if (_document != document || _settingsOpen) return false;
         if (query.Length == 0) return true;
-        SearchBox.Text = query;
+        EnsureSearchView().Box.Text = query;
         // Searching again for the same query would move back to the page's first result.
         if (query != _searchQuery || CurrentSearchOptions() != _searchOptions || _searchResultsStale) StartSearch(query);
         return true;

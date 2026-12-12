@@ -1,9 +1,12 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 using Windows.Foundation;
+using Windows.Graphics.Imaging;
 using Windows.UI;
+using WinRT;
 
 namespace Recto.Pdf;
 
@@ -45,11 +48,13 @@ public sealed unsafe partial class PdfDocument : IDisposable
     private IntPtr _form;
     private void* _formInfo;
     private readonly LinkedList<(int Index, IntPtr Page)> _pages = new();
+    private readonly Action _trimPageCache;
     private readonly Dictionary<int, PageTransform> _transforms = [];
     /// <summary>Written on the worker thread, read from any; see <see cref="GetSearchTextAsync"/>.</summary>
     private readonly string?[] _searchTexts;
     private int _searchTextPages;
     private long _searchTextChars;
+    private volatile bool _labelsLoaded;
     private bool _disposed;
 
     public string FilePath { get; private set; }
@@ -81,16 +86,24 @@ public sealed unsafe partial class PdfDocument : IDisposable
                 PageSizes[i] = ClampPageSize(s.Width, s.Height).Display;
             else
                 PageSizes[i] = new Size(612, 792);
-
-            int index = i;
-            var label = Native.ReadUtf16((b, l) => Native.FPDF_GetPageLabel(handle, index, (void*)b, l));
-            PageLabels[i] = string.IsNullOrEmpty(label) ? null : label;
         }
+        // Only page 0's label is needed before the first page shows; the rest load off the critical path.
+        if (PageCount > 0)
+        {
+            var label = Native.ReadUtf16(handle, 0, &Native.FPDF_GetPageLabel);
+            PageLabels[0] = string.IsNullOrEmpty(label) ? null : label;
+        }
+        _labelsLoaded = PageCount <= 1;
         Info = ReadInfo();
 
-        _formInfo = NativeMemory.AllocZeroed(Native.FormFillInfoSize);
-        *(int*)_formInfo = 1; // FPDF_FORMFILLINFO.version
-        _form = Native.FPDFDOC_InitFormFillEnvironment(handle, _formInfo);
+        if (Native.FPDF_GetFormType(handle) != 0)
+        {
+            _formInfo = NativeMemory.AllocZeroed(Native.FormFillInfoSize);
+            *(int*)_formInfo = 1; // FPDF_FORMFILLINFO.version
+            _form = Native.FPDFDOC_InitFormFillEnvironment(handle, _formInfo);
+        }
+        _trimPageCache = TrimPageCache;
+        PdfWorker.RegisterIdleTrim(_trimPageCache);
     }
 
     /// <summary>Scales oversized pages down uniformly and pads degenerate sides up to a minimum.</summary>
@@ -169,6 +182,23 @@ public sealed unsafe partial class PdfDocument : IDisposable
         }
     }
 
+    /// <summary>Populates <see cref="PageLabels"/> for pages beyond page 0 on <see cref="PdfWorker"/>.</summary>
+    public Task EnsurePageLabelsAsync(CancellationToken token = default)
+    {
+        if (_labelsLoaded) return Task.CompletedTask;
+        return PdfWorker.Run(() =>
+        {
+            if (_disposed || _labelsLoaded) return;
+            for (int i = 1; i < PageCount; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var label = Native.ReadUtf16(_handle, i, &Native.FPDF_GetPageLabel);
+                PageLabels[i] = string.IsNullOrEmpty(label) ? null : label;
+            }
+            _labelsLoaded = true;
+        }, WorkPriority.Normal, token);
+    }
+
     public string GetPageLabel(int index)
     {
         var label = index >= 0 && index < PageCount ? PageLabels[index] : null;
@@ -220,10 +250,24 @@ public sealed unsafe partial class PdfDocument : IDisposable
         }
     }
 
+    private IntPtr TryGetCachedPage(int index)
+    {
+        for (var node = _pages.First; node is not null; node = node.Next)
+        {
+            if (node.Value.Index == index) return node.Value.Page;
+        }
+        return IntPtr.Zero;
+    }
+
     private PageTransform GetTransform(int index)
     {
         if (_transforms.TryGetValue(index, out var t)) return t;
-        IntPtr page = GetPage(index);
+        return GetTransform(index, GetPage(index));
+    }
+
+    private PageTransform GetTransform(int index, IntPtr page)
+    {
+        if (_transforms.TryGetValue(index, out var t)) return t;
         const int K = 64;
         var size = PageSizes[index];
         int sx = (int)Math.Round(size.Width * K), sy = (int)Math.Round(size.Height * K);
@@ -240,6 +284,8 @@ public sealed unsafe partial class PdfDocument : IDisposable
     /// <summary>
     /// A page rendered before anything asked for it, see <see cref="RenderAhead"/>. <see cref="Region"/> is the whole
     /// page at <see cref="Scale"/>. Whoever takes it disposes <see cref="Cts"/> once <see cref="Render"/> is done.
+    /// Kept as a native <see cref="PixelBuffer"/> rather than a <see cref="SoftwareBitmap"/> so <c>StartupRender</c>
+    /// avoids activating <c>Windows.Graphics.Imaging</c> concurrently with WinUI startup.
     /// </summary>
     public sealed record RenderedAhead(int Index, double Scale, int Rotation, bool Invert, Windows.Graphics.RectInt32 Region,
         Task<PixelBuffer?> Render, CancellationTokenSource Cts);
@@ -321,53 +367,160 @@ public sealed unsafe partial class PdfDocument : IDisposable
     /// it's printed in black and white; <paramref name="without"/> leaves out one annotation.
     /// </summary>
     public Task<PixelBuffer?> RenderAsync(int index, double scale, int rotation, Windows.Graphics.RectInt32 region, bool invert,
-        WorkPriority priority, CancellationToken token, bool printing = false, bool annotations = true, bool grayscale = false, PdfAnnotation? without = null)
+        WorkPriority priority, CancellationToken token, bool printing = false, bool annotations = true, bool grayscale = false, PdfAnnotation? without = null, bool? cachePage = null)
     {
         return PdfWorker.Run<PixelBuffer?>(() =>
         {
             if (_disposed || region.Width <= 0 || region.Height <= 0 || (long)region.Width * region.Height > MaxRenderPixels) return null;
-            IntPtr page = GetPage(index);
-            var size = PageSizes[index];
-            // PDFium places the whole page, rotated clockwise by quarter turns, at its pixel size;
-            // offsetting it by the region origin leaves just the region in the bitmap. Mapping the
-            // page onto the clamped display size also applies ClampPageSize's scaling.
-            int quarter = ((rotation % 360) + 360) % 360 / 90;
-            double pw = quarter % 2 == 0 ? size.Width : size.Height, ph = quarter % 2 == 0 ? size.Height : size.Width;
-            int sizeX = (int)Math.Round(pw * scale), sizeY = (int)Math.Round(ph * scale);
-
-            var buffer = new PixelBuffer(region.Width, region.Height);
-            bool done = false;
+            bool cache = cachePage ?? priority <= WorkPriority.Normal;
+            IntPtr page = AcquirePage(index, cache, out bool owned);
             try
             {
-                byte* p = buffer.Pointer;
-                IntPtr bitmap = Native.FPDFBitmap_CreateEx(region.Width, region.Height, Native.FPDFBitmap_BGRA, p, buffer.Stride);
-                if (bitmap == IntPtr.Zero) return null;
+                var size = PageSizes[index];
+                // PDFium places the whole page, rotated clockwise by quarter turns, at its pixel size;
+                // offsetting it by the region origin leaves just the region in the bitmap. Mapping the
+                // page onto the clamped display size also applies ClampPageSize's scaling.
+                int quarter = ((rotation % 360) + 360) % 360 / 90;
+                double pw = quarter % 2 == 0 ? size.Width : size.Height, ph = quarter % 2 == 0 ? size.Height : size.Width;
+                int sizeX = (int)Math.Round(pw * scale), sizeY = (int)Math.Round(ph * scale);
+
+                var buffer = new PixelBuffer(region.Width, region.Height);
+                bool done = false;
                 try
                 {
-                    int flags = (annotations ? Native.FPDF_ANNOT : 0) | (printing ? Native.FPDF_PRINTING : 0) | (grayscale ? Native.FPDF_GRAYSCALE : 0);
-                    var hidden = without is null ? default : Hide(page, without);
+                    byte* p = buffer.Pointer;
+                    IntPtr bitmap = Native.FPDFBitmap_CreateEx(region.Width, region.Height, Native.FPDFBitmap_BGRA, p, buffer.Stride);
+                    if (bitmap == IntPtr.Zero) return null;
                     try
                     {
-                        RenderOnto(bitmap, p, region.Width, region.Height, page, -region.X, -region.Y, sizeX, sizeY, quarter, flags, token);
+                        int flags = (annotations ? Native.FPDF_ANNOT : 0) | (printing ? Native.FPDF_PRINTING : 0) | (grayscale ? Native.FPDF_GRAYSCALE : 0);
+                        var hidden = without is null ? default : Hide(page, without);
+                        try
+                        {
+                            RenderOnto(bitmap, p, region.Width, region.Height, buffer.Stride, page, -region.X, -region.Y, sizeX, sizeY, quarter, flags, token);
+                        }
+                        finally
+                        {
+                            Show(hidden);
+                        }
                     }
                     finally
                     {
-                        Show(hidden);
+                        Native.FPDFBitmap_Destroy(bitmap);
                     }
+                    if (invert) Invert(p, buffer.Length);
+                    done = true;
+                    return buffer;
                 }
                 finally
                 {
-                    Native.FPDFBitmap_Destroy(bitmap);
+                    if (!done) buffer.Dispose();
                 }
-                if (invert) Invert(p, buffer.Length);
-                done = true;
-                return buffer;
             }
             finally
             {
-                if (!done) buffer.Dispose();
+                if (owned) ClosePage(page);
             }
         }, priority, token);
+    }
+
+    /// <summary>
+    /// Renders directly into a <see cref="SoftwareBitmap"/> on <see cref="PdfWorker"/> so full-page and 1x
+    /// thumbnail renders skip the intermediate <see cref="PixelBuffer"/> allocation and pixel copy.
+    /// </summary>
+    public Task<SoftwareBitmap?> RenderToSoftwareBitmapAsync(int index, double scale, int rotation, Windows.Graphics.RectInt32 region, bool invert,
+        WorkPriority priority, CancellationToken token, bool? cachePage = null, PdfAnnotation? without = null)
+    {
+        return PdfWorker.Run<SoftwareBitmap?>(() =>
+        {
+            if (_disposed || region.Width <= 0 || region.Height <= 0 || (long)region.Width * region.Height > MaxRenderPixels) return null;
+            bool cache = cachePage ?? priority <= WorkPriority.Normal;
+            IntPtr page = AcquirePage(index, cache, out bool owned);
+            try
+            {
+                var size = PageSizes[index];
+                int quarter = ((rotation % 360) + 360) % 360 / 90;
+                double pw = quarter % 2 == 0 ? size.Width : size.Height, ph = quarter % 2 == 0 ? size.Height : size.Width;
+                int sizeX = (int)Math.Round(pw * scale), sizeY = (int)Math.Round(ph * scale);
+
+                var softwareBitmap = new SoftwareBitmap(BitmapPixelFormat.Bgra8, region.Width, region.Height, BitmapAlphaMode.Premultiplied);
+                bool done = false;
+                try
+                {
+                    using (var locked = softwareBitmap.LockBuffer(BitmapBufferAccessMode.Write))
+                    {
+                        var plane = locked.GetPlaneDescription(0);
+                        using var reference = locked.CreateReference();
+                        var iid = new Guid("5b0d3235-4dba-4d44-865e-8f1d0e4fd04d");
+                        Marshal.ThrowExceptionForHR(Marshal.QueryInterface(((IWinRTObject)reference).NativeObject.ThisPtr, in iid, out IntPtr access));
+                        try
+                        {
+                            byte* target;
+                            uint capacity;
+                            var getBuffer = (delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, int>)(*(void***)access)[3];
+                            Marshal.ThrowExceptionForHR(getBuffer(access, &target, &capacity));
+                            int rowBytes = region.Width * 4;
+                            if ((long)plane.StartIndex + (long)plane.Stride * (region.Height - 1) + rowBytes > capacity)
+                                throw new InvalidOperationException("The bitmap buffer is too small.");
+                            byte* p = target + plane.StartIndex;
+                            IntPtr bitmap = Native.FPDFBitmap_CreateEx(region.Width, region.Height, Native.FPDFBitmap_BGRA, p, plane.Stride);
+                            if (bitmap == IntPtr.Zero) return null;
+                            try
+                            {
+                                var hidden = without is null ? default : Hide(page, without);
+                                try
+                                {
+                                    RenderOnto(bitmap, p, region.Width, region.Height, plane.Stride, page, -region.X, -region.Y, sizeX, sizeY, quarter, Native.FPDF_ANNOT, token);
+                                }
+                                finally
+                                {
+                                    Show(hidden);
+                                }
+                            }
+                            finally
+                            {
+                                Native.FPDFBitmap_Destroy(bitmap);
+                            }
+                            if (invert) Invert(p, region.Width, region.Height, plane.Stride);
+                        }
+                        finally
+                        {
+                            Marshal.Release(access);
+                        }
+                    }
+                    done = true;
+                    return softwareBitmap;
+                }
+                finally
+                {
+                    if (!done) softwareBitmap.Dispose();
+                }
+            }
+            finally
+            {
+                if (owned) ClosePage(page);
+            }
+        }, priority, token);
+    }
+
+    private IntPtr AcquirePage(int index, bool cache, out bool owned)
+    {
+        if (cache)
+        {
+            owned = false;
+            return GetPage(index);
+        }
+        IntPtr page = TryGetCachedPage(index);
+        if (page != IntPtr.Zero)
+        {
+            owned = false;
+            return page;
+        }
+        page = Native.FPDF_LoadPage(_handle, index);
+        if (page == IntPtr.Zero) throw new InvalidDataException(Strings.Format("PdfPageLoadFailed", index + 1));
+        if (_form != IntPtr.Zero) Native.FORM_OnAfterLoadPage(page, _form);
+        owned = true;
+        return page;
     }
 
     /// <summary>
@@ -397,13 +550,13 @@ public sealed unsafe partial class PdfDocument : IDisposable
     /// for <see cref="Native.FPDF_GRAYSCALE"/>. The viewer, the print preview and pages printed as
     /// images all go through here, so the preview shows what those print.
     /// </summary>
-    private void RenderOnto(IntPtr bitmap, byte* pixels, int width, int height, IntPtr page, int x, int y, int sizeX, int sizeY, int quarter, int flags, CancellationToken token)
+    private void RenderOnto(IntPtr bitmap, byte* pixels, int width, int height, int stride, IntPtr page, int x, int y, int sizeX, int sizeY, int quarter, int flags, CancellationToken token)
     {
         Native.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xFFFFFFFF);
         RenderProgressively(bitmap, page, x, y, sizeX, sizeY, quarter, flags, token);
         if (_form != IntPtr.Zero && (flags & Native.FPDF_ANNOT) != 0) Native.FPDF_FFLDraw(_form, bitmap, page, x, y, sizeX, sizeY, quarter, flags);
         // Greying the pixels too makes the result grey whatever PDFium's own grey mode covers.
-        if ((flags & Native.FPDF_GRAYSCALE) != 0) ToGray(pixels, width * height * 4);
+        if ((flags & Native.FPDF_GRAYSCALE) != 0) ToGray(pixels, width, height, stride);
     }
 
     /// <summary>The token of the render in progress on the worker thread, polled by <see cref="NeedToPauseNow"/>.</summary>
@@ -433,16 +586,67 @@ public sealed unsafe partial class PdfDocument : IDisposable
         }
     }
 
-    private static void Invert(byte* p, int length)
+    internal static void Invert(byte* p, int length)
     {
-        var lut = stackalloc byte[256];
-        for (int i = 0; i < 256; i++) lut[i] = NightMode.Map((byte)i);
-        for (int i = 0; i < length; i += 4)
+        // NightMode.Map(i) = Light - i * (Light - Dark) / 255 = 225 - i * 195 / 255.
+        // For all 0 <= x <= 255 * 195, x / 255 is exact as (x + 1 + (x >> 8)) >> 8.
+        const ushort span = NightMode.Light - NightMode.Dark;
+        int i = 0;
+        if (Vector256.IsHardwareAccelerated && length >= 32)
         {
-            p[i] = lut[p[i]];
-            p[i + 1] = lut[p[i + 1]];
-            p[i + 2] = lut[p[i + 2]];
+            var scale = Vector256.Create(span);
+            var one = Vector256.Create((ushort)1);
+            var light = Vector256.Create((ushort)NightMode.Light);
+            var alphaMask = Vector256.Create(0xFF000000u).AsByte();
+            int end = length - 32;
+            for (; i <= end; i += 32)
+            {
+                var src = Vector256.Load(p + i);
+                var (lo, hi) = Vector256.Widen(src);
+                var xLo = lo * scale;
+                var rLo = light - ((xLo + one + (xLo >>> 8)) >>> 8);
+                var xHi = hi * scale;
+                var rHi = light - ((xHi + one + (xHi >>> 8)) >>> 8);
+                var mapped = Vector256.Narrow(rLo, rHi);
+                Vector256.ConditionalSelect(alphaMask, src, mapped).Store(p + i);
+            }
         }
+        if (Vector128.IsHardwareAccelerated && length - i >= 16)
+        {
+            var scale = Vector128.Create(span);
+            var one = Vector128.Create((ushort)1);
+            var light = Vector128.Create((ushort)NightMode.Light);
+            var alphaMask = Vector128.Create(0xFF000000u).AsByte();
+            int end = length - 16;
+            for (; i <= end; i += 16)
+            {
+                var src = Vector128.Load(p + i);
+                var (lo, hi) = Vector128.Widen(src);
+                var xLo = lo * scale;
+                var rLo = light - ((xLo + one + (xLo >>> 8)) >>> 8);
+                var xHi = hi * scale;
+                var rHi = light - ((xHi + one + (xHi >>> 8)) >>> 8);
+                var mapped = Vector128.Narrow(rLo, rHi);
+                Vector128.ConditionalSelect(alphaMask, src, mapped).Store(p + i);
+            }
+        }
+        for (; i < length; i += 4)
+        {
+            p[i] = NightMode.Map(p[i]);
+            p[i + 1] = NightMode.Map(p[i + 1]);
+            p[i + 2] = NightMode.Map(p[i + 2]);
+        }
+    }
+
+    internal static void Invert(byte* p, int width, int height, int stride)
+    {
+        int rowBytes = width * 4;
+        if (stride == rowBytes)
+        {
+            Invert(p, rowBytes * height);
+            return;
+        }
+        for (int row = 0; row < height; row++) Invert(p + (long)row * stride, rowBytes);
     }
 
     // ---------------------------------------------------------------- text, links, annotations
@@ -516,13 +720,14 @@ public sealed unsafe partial class PdfDocument : IDisposable
                 {
                     for (int i = 0; i < chars.Length; i++) chars[i] = SearchChar((uint)cps[i]);
                 }));
-            var (ordered, orderedBoxes, map) = TextLayout.ToReadingOrder(codePoints, boxes);
+            var (ordered, orderedBoxes, map, orderedLines) = TextLayout.ToReadingOrderWithLines(codePoints, boxes);
             return new PageText
             {
                 PageIndex = index,
                 CodePoints = ordered,
                 Boxes = orderedBoxes,
                 SourceIndexMap = map,
+                PrebuiltLines = orderedLines,
                 Links = [.. links],
                 Annotations = ReadAnnotations(index, page, transform),
                 Transform = transform,
@@ -592,8 +797,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
     {
         fixed (byte* k = key)
         {
-            byte* kp = k;
-            return Native.ReadUtf16((b, l) => Native.FPDFAnnot_GetStringValue(annot, kp, (void*)b, l), exact);
+            return Native.ReadUtf16(annot, k, &Native.FPDFAnnot_GetStringValue, exact);
         }
     }
 
@@ -676,7 +880,74 @@ public sealed unsafe partial class PdfDocument : IDisposable
         ReadAnnotation(index, Native.FPDFPage_GetAnnotCount(page) - 1, annot, GetTransform(index))
         ?? throw new InvalidOperationException(Strings.Get("PdfAnnotationReadFailed"));
 
-    private PdfAnnotation[] ReadAnnotations(int index) => _disposed ? [] : ReadAnnotations(index, GetPage(index), GetTransform(index));
+    private int ReadAnnotationsBatch(int start, int maxCount, List<PdfAnnotation> into, CancellationToken token)
+    {
+        if (_disposed) return PageCount;
+        int end = Math.Min(PageCount, start + maxCount);
+        int i = start;
+        for (; i < end; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (i > start && PdfWorker.HasHigherPriorityWork(WorkPriority.Background)) break;
+            IntPtr page = TryGetCachedPage(i);
+            bool owned = page == IntPtr.Zero;
+            if (owned) page = Native.FPDF_LoadPage(_handle, i);
+            if (page == IntPtr.Zero) continue;
+            try
+            {
+                int count = Native.FPDFPage_GetAnnotCount(page);
+                if (count <= 0) continue;
+                var transform = GetTransform(i, page);
+                for (int a = 0; a < count; a++)
+                {
+                    IntPtr annot = Native.FPDFPage_GetAnnot(page, a);
+                    if (annot == IntPtr.Zero) continue;
+                    try
+                    {
+                        if (ReadAnnotation(i, a, annot, transform) is { } annotation) into.Add(annotation);
+                    }
+                    finally
+                    {
+                        Native.FPDFPage_CloseAnnot(annot);
+                    }
+                }
+            }
+            finally
+            {
+                if (owned) Native.FPDF_ClosePage(page);
+            }
+        }
+        return i;
+    }
+
+    private int ReadSearchTextBatch(int start, int maxCount, CancellationToken token)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        int end = Math.Min(PageCount, start + maxCount);
+        int i = start;
+        int done = 0;
+        for (; i < end; i++)
+        {
+            if (_searchTexts[i] is not null) continue;
+            token.ThrowIfCancellationRequested();
+            if (done > 0 && PdfWorker.HasHigherPriorityWork(WorkPriority.Idle)) break;
+            IntPtr page = TryGetCachedPage(i);
+            bool owned = page == IntPtr.Zero;
+            if (owned) page = Native.FPDF_LoadPage(_handle, i);
+            string text;
+            try
+            {
+                text = page == IntPtr.Zero ? "" : ReadSearchText(page);
+            }
+            finally
+            {
+                if (owned && page != IntPtr.Zero) Native.FPDF_ClosePage(page);
+            }
+            KeepSearchText(i, text);
+            done++;
+        }
+        return i;
+    }
 
     /// <summary>Adds a highlight covering <paramref name="rects"/> (display points).</summary>
     public Task<PdfAnnotation> AddHighlightAsync(int index, IReadOnlyList<Rect> rects, Color color)
@@ -998,11 +1269,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_searchTexts[index] is { } text) return text;
             // Reuse the page if it's open, but don't add it to the cache: a search would push out the pages on screen.
-            IntPtr page = IntPtr.Zero;
-            foreach (var (i, p) in _pages)
-            {
-                if (i == index) { page = p; break; }
-            }
+            IntPtr page = TryGetCachedPage(index);
             bool owned = page == IntPtr.Zero;
             if (owned) page = Native.FPDF_LoadPage(_handle, index);
             try
@@ -1078,8 +1345,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
         {
             if (!visited.Add(bm)) break;
             budget--;
-            IntPtr b = bm;
-            string title = Native.ReadUtf16((buf, len) => Native.FPDFBookmark_GetTitle(b, (void*)buf, len));
+            string title = Native.ReadUtf16(bm, &Native.FPDFBookmark_GetTitle);
             PdfDestination? destination = null;
             IntPtr dest = Native.FPDFBookmark_GetDest(_handle, bm);
             if (dest != IntPtr.Zero)
@@ -1108,7 +1374,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
             {
                 IntPtr a = Native.FPDFDoc_GetAttachment(_handle, i);
                 if (a == IntPtr.Zero) continue;
-                string name = Native.ReadUtf16((b, l) => Native.FPDFAttachment_GetName(a, (void*)b, l));
+                string name = Native.ReadUtf16(a, &Native.FPDFAttachment_GetName);
                 uint size = 0;
                 Native.FPDFAttachment_GetFile(a, null, 0, &size);
                 list.Add(new PdfAttachment { Index = i, Name = string.IsNullOrEmpty(name) ? Strings.Format("AttachmentName", i + 1) : name, Size = size });
@@ -1149,27 +1415,25 @@ public sealed unsafe partial class PdfDocument : IDisposable
 
     private DocumentInfo ReadInfo()
     {
-        string Meta(string tag)
+        string Meta(ReadOnlySpan<byte> tag)
         {
-            var key = Encoding.ASCII.GetBytes(tag + "\0");
-            fixed (byte* k = key)
+            fixed (byte* k = tag)
             {
-                byte* kp = k;
-                return Native.ReadUtf16((b, l) => Native.FPDF_GetMetaText(_handle, kp, (void*)b, l)).Trim();
+                return Native.ReadUtf16(_handle, k, &Native.FPDF_GetMetaText).Trim();
             }
         }
         int version = 0;
         Native.FPDF_GetFileVersion(_handle, &version);
         return new DocumentInfo
         {
-            Title = Meta("Title"),
-            Author = Meta("Author"),
-            Subject = Meta("Subject"),
-            Keywords = Meta("Keywords"),
-            Creator = Meta("Creator"),
-            Producer = Meta("Producer"),
-            Created = ParsePdfDate(Meta("CreationDate")),
-            Modified = ParsePdfDate(Meta("ModDate")),
+            Title = Meta("Title\0"u8),
+            Author = Meta("Author\0"u8),
+            Subject = Meta("Subject\0"u8),
+            Keywords = Meta("Keywords\0"u8),
+            Creator = Meta("Creator\0"u8),
+            Producer = Meta("Producer\0"u8),
+            Created = ParsePdfDate(Meta("CreationDate\0"u8)),
+            Modified = ParsePdfDate(Meta("ModDate\0"u8)),
             Version = version > 0 ? $"{version / 10}.{version % 10}" : "",
             // -1 means there's no security handler. The permission flags can't tell: a document
             // opened with its owner password reports all of them, just like an unencrypted one.
@@ -1244,7 +1508,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
             string temp = path + ".recto-tmp";
             try
             {
-                using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
                 {
                     _saveStream = stream;
                     try
@@ -1319,6 +1583,13 @@ public sealed unsafe partial class PdfDocument : IDisposable
 
     // ---------------------------------------------------------------- lifetime
 
+    private void TrimPageCache()
+    {
+        if (_disposed || _pages.Count == 0) return;
+        foreach (var (_, page) in _pages) ClosePage(page);
+        _pages.Clear();
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -1327,6 +1598,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            PdfWorker.UnregisterIdleTrim(_trimPageCache);
             foreach (var (_, page) in _pages) ClosePage(page);
             _pages.Clear();
             if (_form != IntPtr.Zero) Native.FPDFDOC_ExitFormFillEnvironment(_form);

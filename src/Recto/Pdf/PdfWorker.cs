@@ -54,7 +54,10 @@ internal static class PdfWorker
 
     private static readonly PriorityQueue<WorkItem, (int, long)> Queue = new();
     private static readonly object Gate = new();
+    private static readonly List<Action> IdleCallbacks = [];
+    private const int IdleTrimMs = 1000;
     private static long _sequence;
+    private static int _minPriority = int.MaxValue;
 
     static PdfWorker()
     {
@@ -72,6 +75,7 @@ internal static class PdfWorker
         lock (Gate)
         {
             Queue.Enqueue(item, ((int)priority, _sequence++));
+            if ((int)priority < _minPriority) Volatile.Write(ref _minPriority, (int)priority);
             Monitor.Pulse(Gate);
         }
         return item.Completion.Task;
@@ -80,20 +84,51 @@ internal static class PdfWorker
     public static Task Run(Action action, WorkPriority priority = WorkPriority.Normal, CancellationToken token = default)
         => Run(() => { action(); return true; }, priority, token);
 
+    /// <summary>Whether work more urgent than <paramref name="priority"/> is waiting, so a background batch can yield to it.</summary>
+    public static bool HasHigherPriorityWork(WorkPriority priority) => Volatile.Read(ref _minPriority) < (int)priority;
+
+    /// <summary>Registers a callback invoked on the worker thread once it has been idle for a short period. Call on the worker thread.</summary>
+    public static void RegisterIdleTrim(Action callback) => IdleCallbacks.Add(callback);
+
+    /// <summary>Removes a callback registered with <see cref="RegisterIdleTrim"/>. Call on the worker thread.</summary>
+    public static void UnregisterIdleTrim(Action callback) => IdleCallbacks.Remove(callback);
+
     private static unsafe void Loop()
     {
         var config = new FPDF_LIBRARY_CONFIG { Version = 2 };
         Native.FPDF_InitLibraryWithConfig(&config);
 
+        bool needsIdleTrim = false;
         while (true)
         {
-            WorkItem item;
+            WorkItem? item = null;
+            bool runIdle = false;
             lock (Gate)
             {
-                while (Queue.Count == 0) Monitor.Wait(Gate);
-                item = Queue.Dequeue();
+                if (Queue.Count == 0 && needsIdleTrim)
+                {
+                    if (!Monitor.Wait(Gate, IdleTrimMs) && Queue.Count == 0)
+                    {
+                        needsIdleTrim = false;
+                        runIdle = true;
+                    }
+                }
+                if (!runIdle)
+                {
+                    while (Queue.Count == 0) Monitor.Wait(Gate);
+                    item = Queue.Dequeue();
+                    Volatile.Write(ref _minPriority, Queue.TryPeek(out _, out var next) ? next.Item1 : int.MaxValue);
+                }
             }
-            item.Execute();
+            if (item is not null)
+            {
+                item.Execute();
+                needsIdleTrim = true;
+            }
+            else if (runIdle)
+            {
+                for (int i = IdleCallbacks.Count - 1; i >= 0; i--) IdleCallbacks[i]();
+            }
         }
     }
 }

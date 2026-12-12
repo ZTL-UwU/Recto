@@ -26,36 +26,90 @@ internal static class TextSearch
     /// <summary>Most hits kept per page.</summary>
     public const int MaxHitsPerPage = 10000;
 
-    public static List<SearchHit> Find(string text, int pageIndex, string query, SearchOptions options)
+    internal static readonly List<SearchHit> EmptyHits = [];
+
+    /// <summary>A query folded once before scanning pages, so multi-page searches don't fold it on every page.</summary>
+    internal readonly struct PreparedQuery
     {
-        var hits = new List<SearchHit>();
-        var (foldedQuery, queryMap) = Fold(query, options);
-        int lead = 0, trail = foldedQuery.Length;
-        while (lead < trail && foldedQuery[lead] == ' ') lead++;
-        while (trail > lead && foldedQuery[trail - 1] == ' ') trail--;
-        if (lead == trail) return hits;
-        string pattern = foldedQuery[lead..trail];
-        var (folded, map) = Fold(text, options);
-        bool wholeWords = options.HasFlag(SearchOptions.WholeWords), joined = options.HasFlag(SearchOptions.JoinHyphenated);
+        public string Pattern { get; init; }
+        public SearchOptions Options { get; init; }
+        public bool CheckStart { get; init; }
+        public bool CheckEnd { get; init; }
+        public bool IsEmpty => Pattern.Length == 0;
+    }
+
+    /// <summary>Scratch arrays reused across pages during one search.</summary>
+    internal sealed class SearchBuffer
+    {
+        public char[] Chars = [];
+        public int[] Map = [];
+
+        public void EnsureCapacity(int length)
+        {
+            if (Chars.Length >= length) return;
+            int size = Chars.Length == 0 ? length : Math.Max(length, Chars.Length * 2);
+            Chars = new char[size];
+            Map = new int[size];
+        }
+    }
+
+    public static PreparedQuery Prepare(string query, SearchOptions options)
+    {
+        if (query.Length == 0) return new PreparedQuery { Pattern = "", Options = options };
+        var buffer = new SearchBuffer();
+        int n = Fold(query, options, buffer);
+        var folded = buffer.Chars.AsSpan(0, n);
+        int lead = 0, trail = n;
+        while (lead < trail && folded[lead] == ' ') lead++;
+        while (trail > lead && folded[trail - 1] == ' ') trail--;
+        if (lead == trail) return new PreparedQuery { Pattern = "", Options = options };
+        bool wholeWords = options.HasFlag(SearchOptions.WholeWords);
         // Word boundaries are where double-click selection finds them, in the characters as they were: folding makes
         // an en dash a hyphen and a curly apostrophe a straight one, which count as part of a word.
-        bool checkStart = wholeWords && IsWordChar(query[queryMap[lead]]);
-        bool checkEnd = wholeWords && IsWordChar(query[queryMap[trail - 1]]);
-        int at = 0;
-        while (hits.Count < MaxHitsPerPage && (at = folded.IndexOf(pattern, at, StringComparison.Ordinal)) >= 0)
+        return new PreparedQuery
         {
+            Pattern = new string(folded[lead..trail]),
+            Options = options,
+            CheckStart = wholeWords && IsWordChar(query[buffer.Map[lead]]),
+            CheckEnd = wholeWords && IsWordChar(query[buffer.Map[trail - 1]]),
+        };
+    }
+
+    public static List<SearchHit> Find(string text, int pageIndex, string query, SearchOptions options)
+    {
+        var prepared = Prepare(query, options);
+        if (prepared.IsEmpty) return [];
+        return Find(text, pageIndex, prepared, new SearchBuffer());
+    }
+
+    internal static List<SearchHit> Find(string text, int pageIndex, in PreparedQuery prepared, SearchBuffer buffer)
+    {
+        if (prepared.IsEmpty || text.Length == 0) return EmptyHits;
+        int n = Fold(text, prepared.Options, buffer);
+        if (n < prepared.Pattern.Length) return EmptyHits;
+        ReadOnlySpan<char> folded = buffer.Chars.AsSpan(0, n);
+        ReadOnlySpan<char> pattern = prepared.Pattern.AsSpan();
+        int[] map = buffer.Map;
+        bool joined = prepared.Options.HasFlag(SearchOptions.JoinHyphenated);
+        List<SearchHit>? hits = null;
+        int at = 0;
+        while ((hits is null || hits.Count < MaxHitsPerPage) && at <= n - pattern.Length)
+        {
+            int rel = folded[at..].IndexOf(pattern, StringComparison.Ordinal);
+            if (rel < 0) break;
+            at += rel;
             int after = at + pattern.Length;
-            if (checkStart && at > 0 && IsWordChar(text[map[at - 1]]) ||
-                checkEnd && after < folded.Length && IsWordChar(text[map[after]]))
+            if (prepared.CheckStart && at > 0 && IsWordChar(text[map[at - 1]]) ||
+                prepared.CheckEnd && after < n && IsWordChar(text[map[after]]))
             {
                 at++;
                 continue;
             }
             int start = map[at], end = map[after - 1] + 1;
-            hits.Add(new SearchHit { PageIndex = pageIndex, CharIndex = start, Length = end - start, PageText = text, JoinHyphenated = joined });
+            (hits ??= []).Add(new SearchHit { PageIndex = pageIndex, CharIndex = start, Length = end - start, PageText = text, JoinHyphenated = joined });
             at = after;
         }
-        return hits;
+        return hits ?? EmptyHits;
     }
 
     /// <summary>
@@ -63,17 +117,26 @@ internal static class TextSearch
     /// breaks made one space, and quotes, dashes and case folded as <paramref name="options"/> say. <c>Map</c>
     /// holds each folded character's index in <paramref name="text"/>.
     /// </summary>
-    private static (string Text, int[] Map) Fold(string text, SearchOptions options)
+    private static int Fold(string text, SearchOptions options, SearchBuffer buffer)
     {
         bool matchCase = options.HasFlag(SearchOptions.MatchCase);
         bool anyQuote = options.HasFlag(SearchOptions.AnyQuote), anyDash = options.HasFlag(SearchOptions.AnyDash);
         bool joinHyphenated = options.HasFlag(SearchOptions.JoinHyphenated);
-        var chars = new char[text.Length];
-        var map = new int[text.Length];
+        buffer.EnsureCapacity(text.Length);
+        char[] chars = buffer.Chars;
+        int[] map = buffer.Map;
         int n = 0;
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
+            // Fast path for printable ASCII: not a hyphen marker, invisible, whitespace, or special quote/dash.
+            if (c > ' ' && c < '\u007F')
+            {
+                if (!matchCase && (uint)(c - 'A') <= ('Z' - 'A')) c = (char)(c | 0x20);
+                chars[n] = c;
+                map[n++] = i;
+                continue;
+            }
             // PDFium joins a word hyphenated across lines, leaving a marker (0x02 or 0xFFFE) where the hyphen was.
             if (IsHyphenMarker(c))
             {
@@ -103,7 +166,7 @@ internal static class TextSearch
             chars[n] = c;
             map[n++] = i;
         }
-        return (new string(chars, 0, n), map);
+        return n;
     }
 
     private static bool IsHyphenMarker(char c) => c is '\u0002' or '\uFFFE' or '\u00AD';

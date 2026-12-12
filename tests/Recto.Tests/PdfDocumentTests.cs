@@ -308,9 +308,10 @@ public sealed class PdfDocumentTests : IDisposable
         var removed = await document.RemoveAnnotationAsync(note);
         Assert.NotNull(removed);
         var restored = await document.RestoreAnnotationAsync(removed);
-        // The note put back has no appearance stream. PDFium draws one when the page loads again, as it does after
-        // another deletion on it, and resizes the note's /Rect to fit.
+        // The note put back has no appearance stream. PDFium draws one when the page is rendered again, and
+        // resizes the note's /Rect to fit.
         await document.RemoveAnnotationAsync(await document.AddNoteAsync(0, new Point(150, 10), Yellow, ""));
+        (await document.RenderAsync(0, 1, 0, new Windows.Graphics.RectInt32(0, 0, 200, 300), false, WorkPriority.Visible, CancellationToken.None))?.Dispose();
         Assert.NotEqual(restored.Bounds, Assert.Single(await document.GetAllAnnotationsAsync(CancellationToken.None)).Bounds);
 
         Assert.NotNull(await document.RemoveAnnotationAsync(restored));
@@ -377,5 +378,122 @@ public sealed class PdfDocumentTests : IDisposable
         await document.ReadSearchTextAsync(CancellationToken.None);
         for (int i = 0; i < 3; i++) Assert.True(document.GetSearchTextAsync(i, CancellationToken.None).IsCompletedSuccessfully);
         Assert.Equal(3L * page.Count, document.EstimatedTextLength);
+    }
+
+    [Fact]
+    public unsafe void Invert_IsBitExactForAllByteValues_AndPreservesAlpha()
+    {
+        // 257 pixels exercises Vector256, Vector128, and scalar tail paths.
+        const int pixels = 257;
+        byte[] actual = new byte[pixels * 4];
+        byte[] expected = new byte[pixels * 4];
+        for (int i = 0; i < pixels; i++)
+        {
+            byte b = (byte)(i & 0xFF);
+            byte g = (byte)((i * 3 + 17) & 0xFF);
+            byte r = (byte)((255 - (i & 0xFF)) & 0xFF);
+            byte a = (byte)((i * 7) & 0xFF);
+            actual[i * 4] = b; actual[i * 4 + 1] = g; actual[i * 4 + 2] = r; actual[i * 4 + 3] = a;
+            expected[i * 4] = NightMode.Map(b);
+            expected[i * 4 + 1] = NightMode.Map(g);
+            expected[i * 4 + 2] = NightMode.Map(r);
+            expected[i * 4 + 3] = a;
+        }
+        fixed (byte* p = actual) PdfDocument.Invert(p, actual.Length);
+        Assert.Equal(expected, actual);
+
+        // Strided buffer with 4 bytes of padding per row must leave padding untouched.
+        byte[] strided = new byte[3 * 20];
+        Array.Fill(strided, (byte)0xAB);
+        for (int row = 0; row < 3; row++)
+        {
+            for (int col = 0; col < 4; col++)
+            {
+                int o = row * 20 + col * 4;
+                strided[o] = (byte)(row * 40 + col);
+                strided[o + 1] = (byte)(row * 40 + col + 10);
+                strided[o + 2] = (byte)(row * 40 + col + 20);
+                strided[o + 3] = 0xCC;
+            }
+        }
+        fixed (byte* p = strided) PdfDocument.Invert(p, 4, 3, 20);
+        for (int row = 0; row < 3; row++)
+        {
+            for (int col = 0; col < 4; col++)
+            {
+                int o = row * 20 + col * 4;
+                Assert.Equal(NightMode.Map((byte)(row * 40 + col)), strided[o]);
+                Assert.Equal(NightMode.Map((byte)(row * 40 + col + 10)), strided[o + 1]);
+                Assert.Equal(NightMode.Map((byte)(row * 40 + col + 20)), strided[o + 2]);
+                Assert.Equal(0xCC, strided[o + 3]);
+            }
+            for (int pad = 16; pad < 20; pad++) Assert.Equal(0xAB, strided[row * 20 + pad]);
+        }
+    }
+
+    [Fact]
+    public unsafe void ToGray_IsBitExactForAllByteValues_AndPreservesAlpha()
+    {
+        const int pixels = 257;
+        byte[] actual = new byte[pixels * 4];
+        byte[] expected = new byte[pixels * 4];
+        for (int i = 0; i < pixels; i++)
+        {
+            byte b = (byte)(i & 0xFF);
+            byte g = (byte)((i * 5 + 31) & 0xFF);
+            byte r = (byte)((255 - (i & 0xFF)) & 0xFF);
+            byte a = (byte)((i * 11) & 0xFF);
+            actual[i * 4] = b; actual[i * 4 + 1] = g; actual[i * 4 + 2] = r; actual[i * 4 + 3] = a;
+            byte gray = (byte)((b * 29 + g * 150 + r * 77) >> 8);
+            expected[i * 4] = gray; expected[i * 4 + 1] = gray; expected[i * 4 + 2] = gray; expected[i * 4 + 3] = a;
+        }
+        fixed (byte* p = actual) PdfDocument.ToGray(p, actual.Length);
+        Assert.Equal(expected, actual);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RenderToSoftwareBitmap_MatchesRenderAsyncPixels(bool invert)
+    {
+        string path = _temp.Write("render.pdf", TestPdf.Create(text: "Hello bitmap"));
+        using var document = await PdfDocument.OpenAsync(path);
+        var region = new Windows.Graphics.RectInt32(0, 0, 120, 160);
+        using var buffer = await document.RenderAsync(0, 0.5, 0, region, invert, WorkPriority.Visible, CancellationToken.None);
+        using var bitmap = await document.RenderToSoftwareBitmapAsync(0, 0.5, 0, region, invert, WorkPriority.Visible, CancellationToken.None);
+        Assert.NotNull(buffer);
+        Assert.NotNull(bitmap);
+        Assert.Equal(buffer.Width, bitmap.PixelWidth);
+        Assert.Equal(buffer.Height, bitmap.PixelHeight);
+
+        byte[] bitmapBytes = new byte[buffer.Length];
+        using (var locked = bitmap.LockBuffer(Windows.Graphics.Imaging.BitmapBufferAccessMode.Read))
+        {
+            var plane = locked.GetPlaneDescription(0);
+            using var reference = locked.CreateReference();
+            var iid = new Guid("5b0d3235-4dba-4d44-865e-8f1d0e4fd04d");
+            System.Runtime.InteropServices.Marshal.ThrowExceptionForHR(
+                System.Runtime.InteropServices.Marshal.QueryInterface(((WinRT.IWinRTObject)reference).NativeObject.ThisPtr, in iid, out IntPtr access));
+            try
+            {
+                CopyFromBuffer(access, plane.StartIndex, plane.Stride, bitmap.PixelWidth, bitmap.PixelHeight, bitmapBytes);
+            }
+            finally
+            {
+                System.Runtime.InteropServices.Marshal.Release(access);
+            }
+        }
+        Assert.Equal(buffer.Span.ToArray(), bitmapBytes);
+    }
+
+    private static unsafe void CopyFromBuffer(IntPtr access, int startIndex, int stride, int width, int height, byte[] dest)
+    {
+        byte* ptr;
+        uint cap;
+        var getBuffer = (delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, int>)(*(void***)access)[3];
+        System.Runtime.InteropServices.Marshal.ThrowExceptionForHR(getBuffer(access, &ptr, &cap));
+        int rowBytes = width * 4;
+        for (int row = 0; row < height; row++)
+            new ReadOnlySpan<byte>(ptr + startIndex + (long)row * stride, rowBytes).CopyTo(dest.AsSpan(row * rowBytes, rowBytes));
     }
 }

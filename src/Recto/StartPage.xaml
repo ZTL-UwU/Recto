@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="Recto.StartPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Recto">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!--  Empty state  -->
+        <StackPanel
+            x:Name="EmptyState"
+            Grid.RowSpan="2"
+            MaxWidth="420"
+            Margin="24,0,24,48"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Spacing="8">
+            <Image
+                Width="112"
+                Height="112"
+                Margin="0,0,0,12"
+                Source="ms-appx:///Assets/AppIcon.png" />
+            <TextBlock
+                x:Uid="StartTitle"
+                HorizontalAlignment="Center"
+                Style="{StaticResource TitleTextBlockStyle}" />
+            <TextBlock
+                x:Uid="StartHint"
+                HorizontalAlignment="Center"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                TextAlignment="Center"
+                TextWrapping="Wrap" />
+            <Button
+                x:Uid="StartOpenButton"
+                MinWidth="120"
+                Margin="0,16,0,0"
+                HorizontalAlignment="Center"
+                Click="OnOpen"
+                Style="{StaticResource AccentButtonStyle}" />
+        </StackPanel>
+
+        <!--  Recent documents  -->
+        <Grid
+            x:Name="RecentHeader"
+            Margin="36,20,36,8"
+            ColumnSpacing="8"
+            Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <!--  The search box takes up to 280px next to the buttons; any more space goes to the gap before it  -->
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" MaxWidth="280" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock
+                x:Uid="RecentTitle"
+                VerticalAlignment="Center"
+                Style="{StaticResource SubtitleTextBlockStyle}" />
+            <AutoSuggestBox
+                x:Name="RecentSearchBox"
+                x:Uid="RecentSearchBox"
+                Grid.Column="2"
+                VerticalAlignment="Center"
+                QueryIcon="Find"
+                QuerySubmitted="OnRecentSearchSubmitted"
+                TextBoxStyle="{StaticResource SearchTextBoxStyle}"
+                TextChanged="OnRecentSearchTextChanged" />
+            <StackPanel
+                Grid.Column="3"
+                Orientation="Horizontal"
+                Spacing="8">
+                <Button
+                    x:Uid="ClearRecentButton"
+                    Click="OnClearRecent"
+                    Style="{StaticResource SubtleButtonStyle}" />
+                <Button Click="OnOpen" Style="{StaticResource AccentButtonStyle}">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon FontSize="14" Glyph="&#xE8E5;" />
+                        <TextBlock x:Uid="RecentOpenButtonText" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+        <GridView
+            x:Name="RecentGrid"
+            Grid.Row="1"
+            Padding="32,4,32,32"
+            ContainerContentChanging="OnRecentContainerContentChanging"
+            IsItemClickEnabled="True"
+            ItemClick="OnRecentClick"
+            SelectionMode="None"
+            SizeChanged="OnRecentGridSizeChanged"
+            Visibility="Collapsed">
+            <!--  Item width is set on resize so the columns stretch to fill the row instead of leaving a gap on the right  -->
+            <GridView.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <ItemsWrapGrid Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+            </GridView.ItemsPanel>
+            <!--  Entrance only: the default add/delete and reorder transitions make cards slide around while the search filters them  -->
+            <GridView.ItemContainerTransitions>
+                <TransitionCollection>
+                    <EntranceThemeTransition IsStaggeringEnabled="False" />
+                </TransitionCollection>
+            </GridView.ItemContainerTransitions>
+            <GridView.ItemContainerStyle>
+                <Style BasedOn="{StaticResource DefaultGridViewItemStyle}" TargetType="GridViewItem">
+                    <Setter Property="Margin" Value="4" />
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                </Style>
+            </GridView.ItemContainerStyle>
+            <GridView.ItemTemplate>
+                <DataTemplate x:DataType="local:RecentItem">
+                    <Grid
+                        Padding="8,8,8,10"
+                        RightTapped="OnRecentRightTapped"
+                        RowSpacing="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <!--  Scales the thumbnail with the card width; the stored thumbnails are 300px wide, so there is room to grow  -->
+                        <Viewbox>
+                            <Grid Width="152" Height="212">
+                                <!--  Same rounded-fill hairline as the sidebar thumbnails: a stroke washes out over the paper at the corners  -->
+                                <Border
+                                    Padding="1"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Bottom"
+                                    Background="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    CornerRadius="5">
+                                    <Border Background="White" CornerRadius="4">
+                                        <Grid>
+                                            <FontIcon
+                                                Margin="40,60"
+                                                FontSize="40"
+                                                Foreground="#9E9E9E"
+                                                Glyph="&#xE8A5;"
+                                                Visibility="{x:Bind PlaceholderVisibility, Mode=OneWay}" />
+                                            <Image
+                                                MaxWidth="150"
+                                                MaxHeight="210"
+                                                Source="{x:Bind Thumbnail, Mode=OneWay}"
+                                                Stretch="Uniform" />
+                                        </Grid>
+                                    </Border>
+                                </Border>
+                            </Grid>
+                        </Viewbox>
+                        <StackPanel Grid.Row="1" Spacing="1">
+                            <!--  The type-ramp styles wrap, which would cut the name at its first word break  -->
+                            <TextBlock
+                                Style="{StaticResource BodyStrongTextBlockStyle}"
+                                Text="{x:Bind Name}"
+                                TextTrimming="CharacterEllipsis"
+                                TextWrapping="NoWrap"
+                                ToolTipService.ToolTip="{x:Bind Path}" />
+                            <TextBlock
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                Text="{x:Bind Details}"
+                                TextTrimming="CharacterEllipsis"
+                                TextWrapping="NoWrap" />
+                        </StackPanel>
+                    </Grid>
+                </DataTemplate>
+            </GridView.ItemTemplate>
+        </GridView>
+        <TextBlock
+            x:Name="RecentNoMatches"
+            x:Uid="RecentNoMatches"
+            Grid.Row="1"
+            Margin="0,48,0,0"
+            HorizontalAlignment="Center"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            Visibility="Collapsed" />
+    </Grid>
+</UserControl>
