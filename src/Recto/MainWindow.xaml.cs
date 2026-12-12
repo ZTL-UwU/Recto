@@ -436,7 +436,9 @@ public sealed partial class MainWindow : Window
         _password = password;
         // Attachments opened from another PDF are temporary copies: don't list them as recent.
         bool remember = AppState.Preferences.RememberRecent && !AttachmentFiles.Contains(document.FilePath);
-        var existing = remember ? AppState.Find(document.FilePath) : reloading ? _entry : null;
+        // A document still waiting for its sidebar isn't in the recent list yet; reopened or reloaded meanwhile, it keeps its place.
+        var pending = _sidebarToFill is { Remember: true } fill && SamePath(fill.Entry.Path, document.FilePath) ? fill.Entry : null;
+        var existing = remember ? AppState.Find(document.FilePath) ?? pending : reloading ? _entry : null;
         _entry = existing ?? new RecentDocument { Path = document.FilePath };
         // The start page shows recent documents without asking for passwords, so nothing from
         // inside an encrypted one (its title or a picture of its first page) is kept there.
@@ -462,7 +464,9 @@ public sealed partial class MainWindow : Window
         if (previous is not null) ReleaseDocument(previous);
 
         UpdateZoomText();
-        // The sidebar, recent-list flush, and file watcher wait until the first page shows.
+        // Watched from the start, so a write in the moment before the first page shows still reloads it.
+        WatchFile(document);
+        // The sidebar and the recent-list flush wait until the first page shows.
         ClearThumbnails();
         ClearOutline();
         ClearAttachments();
@@ -497,7 +501,6 @@ public sealed partial class MainWindow : Window
         bool viewChanged = RememberViewSize();
         if (fill.Remember) AppState.Touch(fill.Entry);
         else if (viewChanged) AppState.Save();
-        WatchFile(fill.Document);
         if (fill.SaveThumbnail) _ = SaveRecentThumbnailAsync(fill.Document, WorkPriority.Background);
         try
         {
@@ -508,6 +511,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (fill.Document != _document) return;
+        Viewer.RefreshPageLabels();
         BuildThumbnails();
         LoadOutline();
         LoadAttachments();
@@ -1595,6 +1599,8 @@ public sealed partial class MainWindow : Window
         try
         {
             var all = await document.GetAllAnnotationsAsync(cts.Token);
+            // The list shows page labels, which load after the first page.
+            await document.EnsurePageLabelsAsync();
             if (document != _document || cts.IsCancellationRequested) return;
             _annotations.Clear();
             foreach (var group in all.GroupBy(a => a.PageIndex)) _annotations[group.Key] = [.. group];
@@ -1908,6 +1914,9 @@ public sealed partial class MainWindow : Window
         int lastStatusFound = -1;
         try
         {
+            // Results show page labels, which load after the first page.
+            await document.EnsurePageLabelsAsync();
+            if (cts.IsCancellationRequested) return;
             // Pages are searched on another thread; those it has searched are taken here without waiting.
             await foreach (var (i, hits) in document.Search(_searchQuery, options, cts.Token).ReadAllAsync(cts.Token))
             {

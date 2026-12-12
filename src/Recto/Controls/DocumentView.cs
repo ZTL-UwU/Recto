@@ -1740,6 +1740,9 @@ public sealed partial class DocumentView : UserControl
         CurrentPageChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>Names the page by its label again, once the document's labels have loaded.</summary>
+    public void RefreshPageLabels() => UpdateAutomationName();
+
     /// <summary>Gives screen readers at least the position in the document. Page text isn't exposed yet.</summary>
     private void UpdateAutomationName()
     {

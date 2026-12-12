@@ -24,11 +24,12 @@ internal static class TestPdf
     /// stands for a reference to an appearance stream, a filled square.
     /// </param>
     /// <param name="rotate">The /Rotate of every page.</param>
-    public static byte[] Create(int pages = 1, string mediaBox = "0 0 200 300", string? userPassword = null, string marker = "", string? text = null, string[]? annots = null, int rotate = 0)
+    /// <param name="catalog">More entries for the document catalog, such as <c>/PageLabels</c>.</param>
+    public static byte[] Create(int pages = 1, string mediaBox = "0 0 200 300", string? userPassword = null, string marker = "", string? text = null, string[]? annots = null, int rotate = 0, string catalog = "")
     {
         var objects = new List<string>
         {
-            "<< /Type /Catalog /Pages 2 0 R >>",
+            $"<< /Type /Catalog /Pages 2 0 R{(catalog.Length > 0 ? " " + catalog : "")} >>",
             $"<< /Type /Pages /Kids [{string.Join(" ", Enumerable.Range(0, pages).Select(i => $"{i + 3} 0 R"))}] /Count {pages} >>",
         };
         int font = pages + 3, content = pages + 4, appearance = pages + (text is null ? 3 : 5);

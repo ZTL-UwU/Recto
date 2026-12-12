@@ -97,10 +97,17 @@ internal static partial class StartupRender
             content = Math.Ceiling(DocumentView.PageMargin * 2 + maxLeft + DocumentView.PageSpacing + maxRight);
         }
         double fitWidth = Math.Clamp(width / content, DocumentView.MinZoom, DocumentView.MaxZoom);
+        // FitPage fits the tallest page of the row, which in two-page view takes the facing page too (DocumentView.RowHeight).
+        double rowHeight = Layout(document.PageSizes[page]).Height;
+        if (dual)
+        {
+            int partner = prefs.OddPagesLeft ? page ^ 1 : page == 0 ? -1 : page % 2 == 1 ? page + 1 : page - 1;
+            if (partner >= 0 && partner < document.PageSizes.Length) rowHeight = Math.Max(rowHeight, Layout(document.PageSizes[partner]).Height);
+        }
         double zoom = (entry?.ZoomMode ?? ZoomMode.FitWidth) switch
         {
             ZoomMode.FitWidth => fitWidth,
-            ZoomMode.FitPage => Math.Clamp(Math.Min(fitWidth, height / (Layout(document.PageSizes[page]).Height + DocumentView.PageTopMargin * 2)),
+            ZoomMode.FitPage => Math.Clamp(Math.Min(fitWidth, height / (rowHeight + DocumentView.PageTopMargin * 2)),
                 DocumentView.MinZoom, DocumentView.MaxZoom),
             _ => Math.Clamp(entry!.Zoom, DocumentView.MinZoom, DocumentView.MaxZoom),
         };

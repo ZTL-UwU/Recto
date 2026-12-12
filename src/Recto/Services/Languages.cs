@@ -46,8 +46,13 @@ internal static class Languages
             {
             }
         }
-        // Opened on first use, not at startup.
-        var loader = new Lazy<ResourceLoader>(() => new ResourceLoader());
+        // Opened on first use, not at startup. A first use on another thread, such as the error of a file opened in
+        // parallel with startup, waits for the override: the loader picks its language when it's made, for good.
+        var loader = new Lazy<ResourceLoader>(() =>
+        {
+            OverrideApplied.Wait();
+            return new ResourceLoader();
+        });
         Strings.SetSource(key =>
         {
             try
@@ -72,7 +77,14 @@ internal static class Languages
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or ArgumentException)
         {
         }
+        finally
+        {
+            OverrideApplied.Set();
+        }
     }
+
+    /// <summary>Set once <see cref="ApplyOverride"/> has run, so no text is looked up in the language Windows picked.</summary>
+    private static readonly ManualResetEventSlim OverrideApplied = new();
 
     /// <summary>A tag from <see cref="Available"/>, or "" for anything else, such as a language no longer offered.</summary>
     public static string Normalize(string? tag) => Available.FirstOrDefault(l => l.Tag == tag).Tag ?? "";

@@ -109,14 +109,15 @@ public sealed partial class MainWindow
 
     private void UpdateAnnotateBar()
     {
-        if (_annotateBar is not { } bar) return;
         var tool = Viewer.Tool;
         // The bar shows the style of the text box being typed or the selected drawing, and what's picked on it changes that.
+        // Kept up to date while the bar isn't made yet, as it opens with that style.
         if (Viewer.TypingStyle is not null)
             _styledTool = AnnotationTool.Text;
         else if (Viewer.SelectedDrawing is { } drawing)
             _styledTool = drawing.FreeText is not null ? AnnotationTool.Text : drawing.Ink is { Opacity: < 255 } ? AnnotationTool.Highlighter : AnnotationTool.Pen;
         else if (tool is not (AnnotationTool.None or AnnotationTool.Eraser)) _styledTool = tool;
+        if (_annotateBar is not { } bar) return;
         bar.Pen.IsChecked = tool == AnnotationTool.Pen;
         bar.Highlighter.IsChecked = tool == AnnotationTool.Highlighter;
         bar.Eraser.IsChecked = tool == AnnotationTool.Eraser;

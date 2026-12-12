@@ -38,6 +38,18 @@ public sealed class PdfDocumentTests : IDisposable
     }
 
     [Fact]
+    public async Task PageLabels_FirstIsReadOnOpen_RestOnceLoaded()
+    {
+        string path = _temp.Write("doc.pdf", TestPdf.Create(pages: 3, catalog: "/PageLabels << /Nums [0 << /S /r >> 2 << /S /D >>] >>"));
+        using var document = await PdfDocument.OpenAsync(path);
+        Assert.Equal("i", document.GetPageLabel(0));
+        await document.EnsurePageLabelsAsync();
+        Assert.Equal(["i", "ii", "1"], [.. Enumerable.Range(0, 3).Select(document.GetPageLabel)]);
+        // Already loaded: nothing left to wait for.
+        Assert.True(document.EnsurePageLabelsAsync().IsCompletedSuccessfully);
+    }
+
+    [Fact]
     public async Task GetAllAnnotations_SkipsPagesThatCantBeLoaded()
     {
         string path = _temp.Write("doc.pdf", TestPdf.Create());

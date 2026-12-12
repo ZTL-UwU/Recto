@@ -54,9 +54,9 @@ public sealed partial class PdfDocument
     /// Searches every page in order, off the calling thread, passing on each page's hits as soon as it's searched.
     /// Faults with the exception that stopped it, if any.
     /// </summary>
-    public ChannelReader<(int Page, List<SearchHit> Hits)> Search(string query, SearchOptions options, CancellationToken token)
+    public ChannelReader<(int Page, IReadOnlyList<SearchHit> Hits)> Search(string query, SearchOptions options, CancellationToken token)
     {
-        var channel = Channel.CreateUnbounded<(int, List<SearchHit>)>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        var channel = Channel.CreateUnbounded<(int, IReadOnlyList<SearchHit>)>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
         var prepared = TextSearch.Prepare(query, options);
         if (prepared.IsEmpty)
         {

@@ -26,7 +26,8 @@ internal static class TextSearch
     /// <summary>Most hits kept per page.</summary>
     public const int MaxHitsPerPage = 10000;
 
-    internal static readonly List<SearchHit> EmptyHits = [];
+    /// <summary>What a page without hits gets. Read-only, as it's shared by every such page.</summary>
+    internal static readonly IReadOnlyList<SearchHit> EmptyHits = Array.Empty<SearchHit>();
 
     /// <summary>A query folded once before scanning pages, so multi-page searches don't fold it on every page.</summary>
     internal readonly struct PreparedQuery
@@ -79,10 +80,11 @@ internal static class TextSearch
     {
         var prepared = Prepare(query, options);
         if (prepared.IsEmpty) return [];
-        return Find(text, pageIndex, prepared, new SearchBuffer());
+        // A list of its own, which the caller may change.
+        return Find(text, pageIndex, prepared, new SearchBuffer()) as List<SearchHit> ?? [];
     }
 
-    internal static List<SearchHit> Find(string text, int pageIndex, in PreparedQuery prepared, SearchBuffer buffer)
+    internal static IReadOnlyList<SearchHit> Find(string text, int pageIndex, in PreparedQuery prepared, SearchBuffer buffer)
     {
         if (prepared.IsEmpty || text.Length == 0) return EmptyHits;
         int n = Fold(text, prepared.Options, buffer);
@@ -109,7 +111,7 @@ internal static class TextSearch
             (hits ??= []).Add(new SearchHit { PageIndex = pageIndex, CharIndex = start, Length = end - start, PageText = text, JoinHyphenated = joined });
             at = after;
         }
-        return hits ?? EmptyHits;
+        return (IReadOnlyList<SearchHit>?)hits ?? EmptyHits;
     }
 
     /// <summary>

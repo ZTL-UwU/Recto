@@ -91,13 +91,13 @@ internal static unsafe partial class Native
 
     [LibraryImport(Lib)] public static partial IntPtr FPDF_LoadMemDocument64(void* data, nuint size, byte* password);
     [LibraryImport(Lib)] public static partial void FPDF_CloseDocument(IntPtr document);
-    [LibraryImport(Lib), SuppressGCTransition] public static partial int FPDF_GetPageCount(IntPtr document);
-    [LibraryImport(Lib), SuppressGCTransition] public static partial int FPDF_GetPageSizeByIndexF(IntPtr document, int index, FS_SIZEF* size);
+    [LibraryImport(Lib)] public static partial int FPDF_GetPageCount(IntPtr document);
+    [LibraryImport(Lib)] public static partial int FPDF_GetPageSizeByIndexF(IntPtr document, int index, FS_SIZEF* size);
     [LibraryImport(Lib)] public static partial uint FPDF_GetMetaText(IntPtr document, byte* tag, void* buffer, uint buflen);
     [LibraryImport(Lib), SuppressGCTransition] public static partial int FPDF_GetFileVersion(IntPtr document, int* version);
     [LibraryImport(Lib)] public static partial uint FPDF_GetPageLabel(IntPtr document, int index, void* buffer, uint buflen);
     [LibraryImport(Lib), SuppressGCTransition] public static partial int FPDF_GetSecurityHandlerRevision(IntPtr document);
-    [LibraryImport(Lib), SuppressGCTransition] public static partial int FPDF_GetFormType(IntPtr document);
+    [LibraryImport(Lib)] public static partial int FPDF_GetFormType(IntPtr document);
     [LibraryImport(Lib)] public static partial int FPDF_SaveAsCopy(IntPtr document, FPDF_FILEWRITE* fileWrite, uint flags);
 
     [LibraryImport(Lib)] public static partial IntPtr FPDF_LoadPage(IntPtr document, int index);
@@ -160,23 +160,23 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial uint FPDFAttachment_GetName(IntPtr attachment, void* buffer, uint buflen);
     [LibraryImport(Lib)] public static partial int FPDFAttachment_GetFile(IntPtr attachment, void* buffer, uint buflen, uint* outBuflen);
 
-    [LibraryImport(Lib), SuppressGCTransition] public static partial int FPDFPage_GetAnnotCount(IntPtr page);
+    [LibraryImport(Lib)] public static partial int FPDFPage_GetAnnotCount(IntPtr page);
     [LibraryImport(Lib)] public static partial IntPtr FPDFPage_GetAnnot(IntPtr page, int index);
     [LibraryImport(Lib)] public static partial IntPtr FPDFPage_CreateAnnot(IntPtr page, int subtype);
     [LibraryImport(Lib)] public static partial int FPDFPage_RemoveAnnot(IntPtr page, int index);
     [LibraryImport(Lib)] public static partial void FPDFPage_CloseAnnot(IntPtr annot);
-    [LibraryImport(Lib), SuppressGCTransition] public static partial int FPDFAnnot_GetSubtype(IntPtr annot);
-    [LibraryImport(Lib), SuppressGCTransition] public static partial int FPDFAnnot_GetRect(IntPtr annot, FS_RECTF* rect);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetSubtype(IntPtr annot);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetRect(IntPtr annot, FS_RECTF* rect);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetRect(IntPtr annot, FS_RECTF* rect);
-    [LibraryImport(Lib), SuppressGCTransition] public static partial int FPDFAnnot_GetColor(IntPtr annot, int type, uint* r, uint* g, uint* b, uint* a);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetColor(IntPtr annot, int type, uint* r, uint* g, uint* b, uint* a);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetColor(IntPtr annot, int type, uint r, uint g, uint b, uint a);
     [LibraryImport(Lib)] public static partial uint FPDFAnnot_GetStringValue(IntPtr annot, byte* key, void* buffer, uint buflen);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetStringValue(IntPtr annot, byte* key, char* value);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_AppendAttachmentPoints(IntPtr annot, FS_QUADPOINTSF* quad);
-    [LibraryImport(Lib), SuppressGCTransition] public static partial int FPDFAnnot_GetFlags(IntPtr annot);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetFlags(IntPtr annot);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetFlags(IntPtr annot, int flags);
-    [LibraryImport(Lib), SuppressGCTransition] public static partial nuint FPDFAnnot_CountAttachmentPoints(IntPtr annot);
-    [LibraryImport(Lib), SuppressGCTransition] public static partial int FPDFAnnot_GetAttachmentPoints(IntPtr annot, nuint index, FS_QUADPOINTSF* quad);
+    [LibraryImport(Lib)] public static partial nuint FPDFAnnot_CountAttachmentPoints(IntPtr annot);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetAttachmentPoints(IntPtr annot, nuint index, FS_QUADPOINTSF* quad);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetAP(IntPtr annot, int appearanceMode, char* value);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_AddInkStroke(IntPtr annot, FS_POINTF* points, nuint count);
     [LibraryImport(Lib)] public static partial int FPDFAnnot_RemoveInkList(IntPtr annot);
