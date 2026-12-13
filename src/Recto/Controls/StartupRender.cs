@@ -19,7 +19,7 @@ namespace Recto.Controls;
 internal static partial class StartupRender
 {
     internal sealed class ReadyPage(PdfDocument document, int index, double scale, int rotation, bool invert, RectInt32 region,
-        Task<(SoftwareBitmapSource Source, SoftwareBitmap Bitmap)?> upload, CancellationTokenSource cts)
+        Task<(SoftwareBitmapSource Source, SoftwareBitmap Bitmap)?> upload, CancellationTokenSource cts, DispatcherQueue dispatcher)
     {
         public PdfDocument Document { get; } = document;
         public int Index { get; } = index;
@@ -29,6 +29,8 @@ internal static partial class StartupRender
         public RectInt32 Region { get; } = region;
         public Task<(SoftwareBitmapSource Source, SoftwareBitmap Bitmap)?> Upload { get; } = upload;
         public CancellationTokenSource Cts { get; } = cts;
+        /// <summary>The UI thread <see cref="Upload"/>'s source was made on, which is the only one it can be closed on.</summary>
+        public DispatcherQueue Dispatcher { get; } = dispatcher;
     }
 
     private static readonly Lock Gate = new();
@@ -67,7 +69,7 @@ internal static partial class StartupRender
         var ahead = pending.Document.TakeRenderAhead(pending.Index, pending.Rotation, pending.Invert);
         if (ahead is null) return;
         var upload = UploadAsync(ahead, dispatcher);
-        var ready = new ReadyPage(pending.Document, ahead.Index, ahead.Scale, ahead.Rotation, ahead.Invert, ahead.Region, upload, ahead.Cts);
+        var ready = new ReadyPage(pending.Document, ahead.Index, ahead.Scale, ahead.Rotation, ahead.Invert, ahead.Region, upload, ahead.Cts, dispatcher);
         ReadyPage? old;
         lock (Gate)
         {
@@ -111,8 +113,15 @@ internal static partial class StartupRender
         ready.Cts.Cancel();
         ready.Upload.ContinueWith(t =>
         {
-            if (t.IsCompletedSuccessfully && t.Result is { } pair) pair.Source.Dispose();
-            ready.Cts.Dispose();
+            try
+            {
+                // A XAML object, so it's closed on its own thread; it closes the bitmap (see PageView.ToSourceAsync).
+                if (t.IsCompletedSuccessfully && t.Result is { } pair) ready.Dispatcher.TryEnqueue(() => pair.Source.Dispose());
+            }
+            finally
+            {
+                ready.Cts.Dispose();
+            }
         }, TaskScheduler.Default);
     }
 

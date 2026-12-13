@@ -50,6 +50,22 @@ public sealed class PdfDocumentTests : IDisposable
     }
 
     [Fact]
+    public async Task PageLabels_LoadInBatches_CancellingAWaitLeavesTheLoadRunning()
+    {
+        // More pages than one batch reads.
+        string path = _temp.Write("doc.pdf", TestPdf.Create(pages: 600, catalog: "/PageLabels << /Nums [0 << /S /D /St 10 >>] >>"));
+        using var document = await PdfDocument.OpenAsync(path);
+        using (var cts = new CancellationTokenSource())
+        {
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => document.EnsurePageLabelsAsync(cts.Token));
+        }
+        await document.EnsurePageLabelsAsync();
+        Assert.Equal([.. Enumerable.Range(10, 600).Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture))],
+            [.. Enumerable.Range(0, 600).Select(document.GetPageLabel)]);
+    }
+
+    [Fact]
     public async Task GetAllAnnotations_SkipsPagesThatCantBeLoaded()
     {
         string path = _temp.Write("doc.pdf", TestPdf.Create());

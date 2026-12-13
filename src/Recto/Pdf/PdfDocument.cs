@@ -182,21 +182,35 @@ public sealed unsafe partial class PdfDocument : IDisposable
         }
     }
 
-    /// <summary>Populates <see cref="PageLabels"/> for pages beyond page 0 on <see cref="PdfWorker"/>.</summary>
+    /// <summary>
+    /// Populates <see cref="PageLabels"/> for pages beyond page 0 on <see cref="PdfWorker"/>, in batches that let
+    /// renders of the pages on screen go first. Callers share one load; <paramref name="token"/> only stops the wait.
+    /// </summary>
     public Task EnsurePageLabelsAsync(CancellationToken token = default)
     {
         if (_labelsLoaded) return Task.CompletedTask;
-        return PdfWorker.Run(() =>
+        Task task;
+        lock (_labelsGate) task = _labelsTask ??= LoadPageLabelsAsync();
+        return token.CanBeCanceled ? task.WaitAsync(token) : task;
+    }
+
+    private readonly Lock _labelsGate = new();
+    private Task? _labelsTask;
+
+    /// <summary>Reads up to <paramref name="maxCount"/> labels from <paramref name="start"/>; returns where to go on from.</summary>
+    private int ReadPageLabelBatch(int start, int maxCount)
+    {
+        // Nothing reads the labels of a closed document.
+        if (_disposed) return PageCount;
+        int end = Math.Min(PageCount, start + maxCount);
+        int i = start;
+        for (; i < end; i++)
         {
-            if (_disposed || _labelsLoaded) return;
-            for (int i = 1; i < PageCount; i++)
-            {
-                token.ThrowIfCancellationRequested();
-                var label = Native.ReadUtf16(_handle, i, &Native.FPDF_GetPageLabel);
-                PageLabels[i] = string.IsNullOrEmpty(label) ? null : label;
-            }
-            _labelsLoaded = true;
-        }, WorkPriority.Normal, token);
+            if (i > start && PdfWorker.HasHigherPriorityWork(WorkPriority.Normal)) break;
+            var label = Native.ReadUtf16(_handle, i, &Native.FPDF_GetPageLabel);
+            PageLabels[i] = string.IsNullOrEmpty(label) ? null : label;
+        }
+        return i;
     }
 
     public string GetPageLabel(int index)
@@ -341,8 +355,17 @@ public sealed unsafe partial class PdfDocument : IDisposable
         }, TaskScheduler.Default);
     }
 
-    /// <summary>Loads page <paramref name="index"/> ahead of rendering it, which parses its content.</summary>
-    public void PreloadPage(int index) => PdfWorker.Run(() =>
+    /// <summary>
+    /// Loads page <paramref name="index"/> ahead of rendering it, which parses its content. It counts as in view until
+    /// a view says what is, so an idle trim before the window is up doesn't undo it.
+    /// </summary>
+    public void PreloadPage(int index)
+    {
+        Interlocked.CompareExchange(ref _pagesInView, ((long)index << 32) | (uint)index, NoPagesInView);
+        Preload(index);
+    }
+
+    private void Preload(int index) => PdfWorker.Run(() =>
     {
         try
         {
@@ -1583,12 +1606,46 @@ public sealed unsafe partial class PdfDocument : IDisposable
 
     // ---------------------------------------------------------------- lifetime
 
+    /// <summary>
+    /// Closes cached pages once the worker has been idle, except those in view (see <see cref="SetPagesInView"/>):
+    /// parsing a heavy one again would hold up the next scroll or zoom. Not the most recently used, as pages around
+    /// the view are rendered after those in it.
+    /// </summary>
     private void TrimPageCache()
     {
-        if (_disposed || _pages.Count == 0) return;
-        foreach (var (_, page) in _pages) ClosePage(page);
-        _pages.Clear();
+        if (_disposed) return;
+        var (first, last) = PagesInView;
+        for (var node = _pages.First; node is not null;)
+        {
+            var next = node.Next;
+            if (node.Value.Index < first || node.Value.Index > last)
+            {
+                ClosePage(node.Value.Page);
+                _pages.Remove(node);
+            }
+            node = next;
+        }
     }
+
+    /// <summary>No page in view, the first and last packed by <see cref="SetPagesInView"/>.</summary>
+    private const long NoPagesInView = -1;
+    private long _pagesInView = NoPagesInView;
+
+    private (int First, int Last) PagesInView
+    {
+        get
+        {
+            long packed = Volatile.Read(ref _pagesInView);
+            return packed == NoPagesInView ? (0, -1) : ((int)(packed >> 32), (int)packed);
+        }
+    }
+
+    /// <summary>
+    /// Tells the document which pages are on screen, from <paramref name="first"/> to <paramref name="last"/>, so it
+    /// keeps them loaded while idle; <paramref name="last"/> below <paramref name="first"/> means none. Any thread.
+    /// </summary>
+    public void SetPagesInView(int first, int last) =>
+        Volatile.Write(ref _pagesInView, last < first ? NoPagesInView : ((long)first << 32) | (uint)last);
 
     public void Dispose()
     {

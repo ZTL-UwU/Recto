@@ -29,6 +29,17 @@ public sealed partial class PdfDocument
         }, token);
     }
 
+    /// <summary>Reads the page labels in batches; see <see cref="EnsurePageLabelsAsync"/>.</summary>
+    private async Task LoadPageLabelsAsync()
+    {
+        for (int i = 1; i < PageCount;)
+        {
+            int start = i;
+            i = await PdfWorker.Run(() => ReadPageLabelBatch(start, 256), WorkPriority.Normal).ConfigureAwait(false);
+        }
+        _labelsLoaded = true;
+    }
+
     /// <summary>
     /// Reads every page's search text ahead of a search, in the order searches go, while the worker has
     /// nothing else to do.

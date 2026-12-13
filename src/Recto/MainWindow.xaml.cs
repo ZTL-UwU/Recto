@@ -340,8 +340,12 @@ public sealed partial class MainWindow : Window
             }
             finally
             {
-                // Also when asking about the edits threw, so the loaded file isn't left open.
-                if (!show) document.Dispose();
+                // Also when asking about the edits threw, so the loaded file isn't left open, nor its page uploaded at startup.
+                if (!show)
+                {
+                    Controls.StartupRender.Discard(document);
+                    document.Dispose();
+                }
             }
             if (!show) return;
             _openShown = request;
@@ -1628,7 +1632,7 @@ public sealed partial class MainWindow : Window
         {
             var all = await document.GetAllAnnotationsAsync(cts.Token);
             // The list shows page labels, which load after the first page.
-            await document.EnsurePageLabelsAsync();
+            await document.EnsurePageLabelsAsync(cts.Token);
             if (document != _document || cts.IsCancellationRequested) return;
             _annotations.Clear();
             foreach (var group in all.GroupBy(a => a.PageIndex)) _annotations[group.Key] = [.. group];
@@ -1943,7 +1947,7 @@ public sealed partial class MainWindow : Window
         try
         {
             // Results show page labels, which load after the first page.
-            await document.EnsurePageLabelsAsync();
+            await document.EnsurePageLabelsAsync(cts.Token);
             if (cts.IsCancellationRequested) return;
             // Pages are searched on another thread; those it has searched are taken here without waiting.
             await foreach (var (i, hits) in document.Search(_searchQuery, options, cts.Token).ReadAllAsync(cts.Token))
