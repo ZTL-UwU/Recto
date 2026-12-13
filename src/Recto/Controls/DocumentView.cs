@@ -364,9 +364,11 @@ public sealed partial class DocumentView : UserControl
                 : Zoom;
         bool zoomChanged = Math.Abs(targetZoom - Zoom) >= 0.0005;
         if (zoomChanged) _pendingZoom = (float)targetZoom;
-        var rect = page < _pageRects.Length ? _pageRects[page] : Rect.Empty;
-        double v = rect.IsEmpty ? 0 : Math.Max(0, (rect.Top <= TopMargin + 1 ? 0 : rect.Top - (_presentation ? 0 : Spacing)) * targetZoom);
-        ScrollTo(0, v, zoomChanged ? (float)targetZoom : null, true);
+        // At a custom zoom the restored page can be entirely to the right of the viewport, e.g. a cover on its own.
+        double h = _zoomMode == ZoomMode.Custom
+            ? PageGeometry.CenteredPageOffset(_pageRects[page], _host.Width, _scroller.ViewportWidth, targetZoom)
+            : 0;
+        ScrollTo(h, PageTopOffset(page, targetZoom), zoomChanged ? (float)targetZoom : null, true);
         if (zoomChanged) ZoomChanged?.Invoke(this, EventArgs.Empty);
         SetCurrentPage(page);
         UpdateRealization(true);

@@ -736,13 +736,19 @@ internal sealed partial class PageView : Canvas
     /// </summary>
     public async Task<SoftwareBitmap?> TryDownsampleBaseAsync(int rotation, bool inverted, int targetWidth, int targetHeight)
     {
+        // During an edit the displayed bitmap can still show the old page or omit the drawing being moved.
+        int version = _version;
+        if (_baseVersion != version || _leftOut is not null) return null;
         if (_baseBitmap is not { } current || current.Rotation != rotation || current.Inverted != inverted) return null;
         var src = current.Bitmap;
         if (src.PixelWidth < targetWidth || src.PixelHeight < targetHeight || targetWidth <= 0 || targetHeight <= 0) return null;
         _baseLeaseCount++;
         try
         {
-            return await Task.Run(() => DownsampleBitmap(src, targetWidth, targetHeight));
+            var thumbnail = await Task.Run(() => DownsampleBitmap(src, targetWidth, targetHeight));
+            if (version == _version) return thumbnail;
+            thumbnail.Dispose();
+            return null;
         }
         finally
         {

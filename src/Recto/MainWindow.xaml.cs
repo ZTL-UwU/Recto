@@ -35,8 +35,8 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _thumbnailSyncThrottle;
     /// <summary>Fills the sidebar in case the first page takes a while to show (see <see cref="FillSidebar"/>).</summary>
     private readonly DispatcherQueueTimer _sidebarTimer;
-    /// <summary>The document whose sidebar is still to be filled, plus deferred recent/thumbnail state.</summary>
-    private (PdfDocument Document, RecentDocument Entry, bool Remember, bool SaveThumbnail)? _sidebarToFill;
+    /// <summary>The document whose sidebar is still to be filled and whose recent entry, if any, needs saving.</summary>
+    private (PdfDocument Document, RecentDocument? Recent)? _sidebarToFill;
     /// <summary>The start page's list of recent documents has changed since it was last shown.</summary>
     private bool _recentStale = true;
     private bool _thumbnailSyncPending;
@@ -444,9 +444,7 @@ public sealed partial class MainWindow : Window
         _password = password;
         // Attachments opened from another PDF are temporary copies: don't list them as recent.
         bool remember = AppState.Preferences.RememberRecent && !AttachmentFiles.Contains(document.FilePath);
-        // A document still waiting for its sidebar isn't in the recent list yet; reopened or reloaded meanwhile, it keeps its place.
-        var pending = _sidebarToFill is { Remember: true } fill && SamePath(fill.Entry.Path, document.FilePath) ? fill.Entry : null;
-        var existing = remember ? AppState.Find(document.FilePath) ?? pending : reloading ? _entry : null;
+        var existing = remember ? AppState.Find(document.FilePath) : reloading ? _entry : null;
         _entry = existing ?? new RecentDocument { Path = document.FilePath };
         // The start page shows recent documents without asking for passwords, so nothing from
         // inside an encrypted one (its title or a picture of its first page) is kept there.
@@ -454,6 +452,8 @@ public sealed partial class MainWindow : Window
         _entry.Title = encrypted || string.IsNullOrWhiteSpace(document.Info.Title) ? "" : document.Info.Title;
         _entry.LastOpened = DateTimeOffset.Now;
         if (remember && encrypted) AppState.DeleteThumbnail(document.FilePath);
+        // Another window may clear the list before the first page shows. Only defer saving, never insertion.
+        if (remember) AppState.RecordOpen(_entry);
 
         _settingsOpen = false;
         StopReloading();
@@ -480,7 +480,7 @@ public sealed partial class MainWindow : Window
         ClearThumbnails();
         ClearOutline();
         ClearAttachments();
-        _sidebarToFill = (document, _entry, remember, remember && !encrypted);
+        _sidebarToFill = (document, remember ? _entry : null);
         _sidebarTimer.Stop();
         _sidebarTimer.Interval = TimeSpan.FromMilliseconds(250);
         _sidebarTimer.Start();
@@ -522,9 +522,8 @@ public sealed partial class MainWindow : Window
         _sidebarToFill = null;
         if (fill.Document != _document) return;
         bool viewChanged = RememberViewSize();
-        if (fill.Remember) AppState.Touch(fill.Entry);
-        else if (viewChanged) AppState.Save();
-        if (fill.SaveThumbnail) _ = SaveRecentThumbnailAsync(fill.Document, WorkPriority.Background);
+        if (viewChanged || fill.Recent is not null) AppState.Save();
+        if (fill.Recent is { } recent) _ = SaveRecentThumbnailAsync(fill.Document, recent, WorkPriority.Background);
         try
         {
             await fill.Document.EnsurePageLabelsAsync();
@@ -552,8 +551,7 @@ public sealed partial class MainWindow : Window
         _sidebarTimer.Stop();
         if (_sidebarToFill is not { } fill) return;
         _sidebarToFill = null;
-        if (fill.Remember) AppState.Touch(fill.Entry);
-        if (fill.SaveThumbnail) _ = SaveRecentThumbnailAsync(fill.Document, WorkPriority.Visible);
+        if (fill.Recent is { } recent) _ = SaveRecentThumbnailAsync(fill.Document, recent, WorkPriority.Visible);
     }
 
     /// <summary>
@@ -562,7 +560,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private bool RememberViewSize()
     {
-        if (_document is null || _fullscreen || _presenting || _settingsOpen || Root.XamlRoot is not { } root) return false;
+        if (_document is null || _fullscreen || _presenting || _settingsOpen || IsSearchOpen || Root.XamlRoot is not { } root) return false;
         var size = Viewer.ViewportSize;
         if (size.Width <= 0 || size.Height <= 0) return false;
         double sidebar = _sidebarOpen ? SidebarColumn.Width.Value : 0;
@@ -1074,13 +1072,12 @@ public sealed partial class MainWindow : Window
     private void UpdateChrome()
     {
         bool showingDocument = _document is not null && !_settingsOpen;
-        bool searching = _searchView is { Visibility: Visibility.Visible };
         var visibility = showingDocument ? Visibility.Visible : Visibility.Collapsed;
         ZoomButton.Visibility = visibility;
         AnnotateToggle.Visibility = visibility;
         if (!showingDocument) SetAnnotateOpen(false);
-        AppTitleBar.IsPaneToggleButtonVisible = showingDocument && !searching;
-        AppTitleBar.IsBackButtonVisible = _settingsOpen || showingDocument && searching;
+        AppTitleBar.IsPaneToggleButtonVisible = showingDocument && !IsSearchOpen;
+        AppTitleBar.IsBackButtonVisible = _settingsOpen || showingDocument && IsSearchOpen;
     }
 
     private void UpdateTitle()
@@ -1266,8 +1263,13 @@ public sealed partial class MainWindow : Window
         if (open && !deferVisuals) SyncThumbnailSelection();
     }
 
-    /// <summary>The user's chosen width, or by default just wide enough for the page thumbnails.</summary>
-    private double SidebarWidth() => SidebarLayout.Width(_document?.PageSizes, _thumbnailRotation);
+    private bool IsSearchOpen => _searchView is { Visibility: Visibility.Visible };
+
+    private double SidebarWidth()
+    {
+        double width = SidebarLayout.Width(_document?.PageSizes, _thumbnailRotation);
+        return IsSearchOpen ? Math.Max(width, SearchSidebarWidth) : width;
+    }
 
     private void SelectSidebarTab(int index)
     {
@@ -1324,6 +1326,8 @@ public sealed partial class MainWindow : Window
 
     private void ShowSidebarPage(SelectorBarItem tab)
     {
+        // Deferred loads can select a tab during search. CancelSearch shows the selected tab when search closes.
+        if (IsSearchOpen) return;
         ThumbnailList.Visibility = tab == ThumbnailsTab ? Visibility.Visible : Visibility.Collapsed;
         if (tab == OutlineTab)
         {
@@ -1372,7 +1376,7 @@ public sealed partial class MainWindow : Window
             return new ThumbnailItem { Index = i, Label = _document.GetPageLabel(i), Width = width, Height = height, Paper = paper };
         }).ToList();
         ThumbnailList.ItemsSource = _thumbnails;
-        if (_sidebarOpen) SidebarColumn.Width = new GridLength(SidebarWidth());
+        if (_sidebarOpen && !IsSearchOpen) SidebarColumn.Width = new GridLength(SidebarWidth());
         SyncThumbnailSelection();
     }
 
@@ -2056,9 +2060,8 @@ public sealed partial class MainWindow : Window
             Sidebar.Visibility = Visibility.Visible;
             SidebarGrip.Visibility = Visibility.Visible;
         }
-        // Results need more room than the thumbnails.
-        SidebarColumn.Width = new GridLength(Math.Max(SidebarWidth(), SearchSidebarWidth));
         EnsureSearchView().Visibility = Visibility.Visible;
+        SidebarColumn.Width = new GridLength(SidebarWidth());
         SidebarSelector.Visibility = Visibility.Collapsed;
         AppTitleBar.IsPaneToggleButtonVisible = false;
         AppTitleBar.IsBackButtonVisible = true;
@@ -2476,11 +2479,12 @@ public sealed partial class MainWindow : Window
         _startView.Refresh();
     }
 
-    private async Task SaveRecentThumbnailAsync(PdfDocument document, WorkPriority priority)
+    private async Task SaveRecentThumbnailAsync(PdfDocument document, RecentDocument entry, WorkPriority priority)
     {
+        if (document.Info.IsEncrypted || !AppState.Preferences.RememberRecent || AppState.Find(document.FilePath) != entry) return;
         try
         {
-            string path = AppState.ThumbnailPathFor(document.FilePath);
+            string path = entry.ThumbnailPath;
             if (File.Exists(path) && File.GetLastWriteTimeUtc(path) >= File.GetLastWriteTimeUtc(document.FilePath)) return;
             var size = document.PageSizes[0];
             const int width = 300;
@@ -2498,11 +2502,8 @@ public sealed partial class MainWindow : Window
             if (bitmap is null) return;
             using (bitmap)
             {
-                // The list may have been cleared while the page rendered.
-                if (AppState.Find(document.FilePath) is null) return;
                 await Task.Run(async () =>
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                     using var file = new Windows.Storage.Streams.InMemoryRandomAccessStream();
                     var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, file);
                     encoder.SetSoftwareBitmap(bitmap);
@@ -2510,7 +2511,7 @@ public sealed partial class MainWindow : Window
                     var bytes = new byte[file.Size];
                     file.Seek(0);
                     await file.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, Windows.Storage.Streams.InputStreamOptions.None);
-                    await File.WriteAllBytesAsync(path, bytes);
+                    AppState.SaveThumbnail(entry, bytes);
                 });
             }
         }

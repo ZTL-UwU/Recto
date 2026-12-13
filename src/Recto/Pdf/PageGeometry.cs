@@ -22,6 +22,13 @@ public static class PageGeometry
     /// <summary><paramref name="size"/> turned by <paramref name="rotation"/> degrees: on its side, width and height swap.</summary>
     public static Size Turned(this Size size, int rotation) => IsSideways(rotation) ? new Size(size.Height, size.Width) : size;
 
+    /// <summary>Horizontal scroll offset that centers a page in the viewport, limited to the zoomed content's extent.</summary>
+    internal static double CenteredPageOffset(Rect page, double contentWidth, double viewportWidth, double zoom)
+    {
+        double center = (page.Left + page.Width / 2) * zoom;
+        return Math.Clamp(center - viewportWidth / 2, 0, Math.Max(0, contentWidth * zoom - viewportWidth));
+    }
+
     /// <summary>
     /// The region, in device pixels, that a whole page of <paramref name="size"/> points turned by <paramref name="rotation"/>
     /// renders as at <paramref name="scale"/> pixels per point. The view and <see cref="PdfDocument.RenderAhead"/> both use it,
