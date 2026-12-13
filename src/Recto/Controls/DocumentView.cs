@@ -37,8 +37,8 @@ public sealed partial class DocumentView : UserControl
     private readonly Grid _root = new();
     private readonly ScrollViewer _scroller;
     private readonly Canvas _host = new() { Background = new SolidColorBrush(Colors.Transparent), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
-    private readonly Border _statusPill;
-    private readonly TextBlock _statusText = new() { TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 520 };
+    private Border? _statusPill;
+    private TextBlock? _statusText;
     private readonly Dictionary<int, PageView> _views = [];
     private readonly Dictionary<int, PageText> _texts = [];
     /// <summary>Text loads in progress, cancelled when their page leaves the view.</summary>
@@ -57,6 +57,11 @@ public sealed partial class DocumentView : UserControl
     private bool _oddPagesLeft;
     private bool _inverted;
     private bool _presentation;
+    /// <summary>
+    /// Scroll bars stay hidden until the first page has been shown: realizing their WinUI templates on the
+    /// initial document frame pulls in their hover acrylic brush and delays DWM composition by ~35–45 ms.
+    /// </summary>
+    private bool _scrollBarsDeferred = true;
     private (bool Continuous, bool Dual, ZoomMode Mode, double Zoom) _beforePresentation;
     /// <summary>
     /// Target view of a <see cref="SetPresentation"/> transition while the window finishes switching
@@ -161,8 +166,8 @@ public sealed partial class DocumentView : UserControl
             ZoomMode = Microsoft.UI.Xaml.Controls.ZoomMode.Enabled,
             MinZoomFactor = (float)MinZoom,
             MaxZoomFactor = (float)MaxZoom,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
             HorizontalScrollMode = ScrollMode.Auto,
             VerticalScrollMode = ScrollMode.Auto,
             IsTabStop = false,
@@ -179,27 +184,11 @@ public sealed partial class DocumentView : UserControl
         _holdTimer.Interval = TimeSpan.FromMilliseconds(HoldLimit);
         _holdTimer.IsRepeating = false;
         _scroller.SizeChanged += (_, _) => OnViewportSizeChanged();
-        ScrollBarHideFix.Attach(_scroller);
         // Ctrl can change while another window has the keys, so it's checked again when the pointer comes back.
         _scroller.AddHandler(PointerEnteredEvent, new PointerEventHandler((_, _) => UpdateScrollerZoomMode()), true);
         _scroller.AddHandler(PointerMovedEvent, new PointerEventHandler((_, _) => UpdateScrollerZoomMode()), true);
         _root.Children.Add(_scroller);
         _root.Children.Add(_middleScrollMarker);
-
-        _statusPill = new Border
-        {
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(12),
-            Padding = new Thickness(10, 5, 10, 6),
-            CornerRadius = new CornerRadius(6),
-            Visibility = Visibility.Collapsed,
-            IsHitTestVisible = false,
-            Child = _statusText,
-            Style = (Style)Application.Current.Resources["FloatingBorderStyle"],
-        };
-        _statusText.Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"];
-        _root.Children.Add(_statusPill);
         Content = _root;
 
         _host.PointerPressed += OnPointerPressed;
@@ -383,6 +372,22 @@ public sealed partial class DocumentView : UserControl
         UpdateRealization(true);
         // Rendered ahead for a page that isn't in view after all.
         document.DiscardRenderAhead();
+        StartupRender.Discard(document);
+    }
+
+    /// <summary>
+    /// Enables scroll bars once the first page has had a chance to reach the screen (see <see cref="_scrollBarsDeferred"/>).
+    /// </summary>
+    internal void EnableScrollBars()
+    {
+        if (!_scrollBarsDeferred) return;
+        _scrollBarsDeferred = false;
+        if (!_presentation)
+        {
+            _scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+            _scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        }
+        ScrollBarHideFix.Attach(_scroller);
     }
 
     public void SetContinuous(bool value)
@@ -982,8 +987,15 @@ public sealed partial class DocumentView : UserControl
             {
                 _presentation = false;
                 (_continuous, _dual, _zoomMode, restoreZoom) = _beforePresentation;
-                _scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-                _scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+                if (_scrollBarsDeferred)
+                {
+                    EnableScrollBars();
+                }
+                else
+                {
+                    _scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                    _scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+                }
                 _root.Background = null;
             }
             UpdateHostAlignment();
@@ -1593,7 +1605,9 @@ public sealed partial class DocumentView : UserControl
             _prefetchTimer.Stop();
             _prefetchTimer.Start();
         }
-        var prefetch = jumped ? visible : new Rect(visible.X, visible.Y - visible.Height * 0.75, visible.Width, visible.Height * 2.5);
+        // On the initial open of a document, realize only pages actually in view so off-screen neighbors don't
+        // contend with page 1 on PDFium or the GPU upload queue; prefetch starts right after FirstPageShown.
+        var prefetch = (jumped || _awaitingFirstPage) ? visible : new Rect(visible.X, visible.Y - visible.Height * 0.75, visible.Width, visible.Height * 2.5);
         var keep = KeepRect(visible);
         _wantedScratch.Clear();
         foreach (int p in PagesIn(prefetch))
@@ -1648,6 +1662,8 @@ public sealed partial class DocumentView : UserControl
                         if (_held.Count > 0 && _jumpDepth == 0 && HoldPagesShown()) ReleaseHeld();
                         if (!_awaitingFirstPage || !IsInView(page)) return;
                         _awaitingFirstPage = false;
+                        _prefetchTimer.Stop();
+                        _prefetchTimer.Start();
                         FirstPageShown?.Invoke(this, EventArgs.Empty);
                     };
                 }
@@ -2691,15 +2707,38 @@ public sealed partial class DocumentView : UserControl
     {
         if (string.IsNullOrEmpty(text))
         {
-            _statusPill.Visibility = Visibility.Collapsed;
+            if (_statusPill is not null) _statusPill.Visibility = Visibility.Collapsed;
             return;
         }
-        _statusText.Text = text.Length > 300 ? text[..300] + "…" : text;
+        // Created on first hover so its acrylic brush isn't instantiated during document startup.
+        if (_statusPill is null)
+        {
+            _statusText = new TextBlock
+            {
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 520,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            };
+            _statusPill = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(12),
+                Padding = new Thickness(10, 5, 10, 6),
+                CornerRadius = new CornerRadius(6),
+                IsHitTestVisible = false,
+                Child = _statusText,
+                Style = (Style)Application.Current.Resources["FloatingBorderStyle"],
+            };
+            _root.Children.Add(_statusPill);
+        }
+        _statusText!.Text = text.Length > 300 ? text[..300] + "…" : text;
         _statusPill.Visibility = Visibility.Visible;
     }
 
     private void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        if (_scrollBarsDeferred && _document is not null) EnableScrollBars();
         _presentationTarget = null;
         if ((e.KeyModifiers & VirtualKeyModifiers.Control) == 0)
         {

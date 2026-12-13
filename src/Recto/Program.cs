@@ -83,7 +83,9 @@ public static class Program
         if (TakePreopened(path) is not { } document) return;
         document.ContinueWith(t =>
         {
-            if (t.IsCompletedSuccessfully) t.Result.Dispose();
+            if (!t.IsCompletedSuccessfully) return;
+            Controls.StartupRender.Discard(t.Result);
+            t.Result.Dispose();
         }, TaskScheduler.Default);
     }
 

@@ -538,6 +538,37 @@ internal sealed partial class PageView : Canvas
         // in pixels, it's the one (a scale off by less than that draws the same); otherwise it stands in until this one
         // is ready, as it wouldn't map 1:1 onto the screen.
         int rotation = PageRotation;
+        if ((_leftOut is null ? StartupRender.Take(_document, PageIndex, rotation, inverted) : null) is { } startup)
+        {
+            if (startup.Region.Width == region.Width && startup.Region.Height == region.Height)
+            {
+                (SoftwareBitmapSource Source, SoftwareBitmap Bitmap)? pair;
+                using (startup.Cts)
+                using (cts.Token.Register(startup.Cts.Cancel))
+                    pair = await startup.Upload;
+                if (cts.IsCancellationRequested || version != _version)
+                {
+                    pair?.Source.Dispose();
+                    return;
+                }
+                if (pair is { } ready)
+                {
+                    Rendered?.Invoke(this, EventArgs.Empty);
+                    double w = ready.Bitmap.PixelWidth * LayoutScale / scale, h = ready.Bitmap.PixelHeight * LayoutScale / scale;
+                    if (_tiled && _base.Source is not null && _baseVersion == version && scale * 1.02 < _shownBaseScale && !TilesCoverView())
+                    {
+                        _heldBase = (ready.Source, ready.Bitmap, rotation, inverted, w, h, version, scale);
+                        return;
+                    }
+                    ShowBase(ready.Source, ready.Bitmap, rotation, inverted, w, h, version, scale);
+                    return;
+                }
+            }
+            else
+            {
+                ShowStartupRender(startup, version, cts.Token);
+            }
+        }
         var ahead = _leftOut is null ? _document.TakeRenderAhead(PageIndex, rotation, inverted) : null;
         bool useAhead = ahead is not null && ahead.Region.Width == region.Width && ahead.Region.Height == region.Height;
         if (ahead is not null && !useAhead) ShowRenderAhead(ahead, version, cts.Token);
@@ -608,6 +639,24 @@ internal sealed partial class PageView : Canvas
             // does with retired tiles or drawing that stays over the page until the page shows it.
             if (_baseCts == cts && (_base.Source is null || _previousTiles.Count > 0 || _strokes.Count > 0 || _whenRedrawn.Count > 0)) _baseScale = 0;
         }
+    }
+
+    /// <summary>Shows a pre-uploaded startup page at another scale, stretched, until the bitmap at the right one is up.</summary>
+    private async void ShowStartupRender(StartupRender.ReadyPage startup, int version, CancellationToken token)
+    {
+        (SoftwareBitmapSource Source, SoftwareBitmap Bitmap)? pair;
+        using (startup.Cts)
+        using (token.Register(startup.Cts.Cancel))
+            pair = await startup.Upload;
+        if (pair is null) return;
+        var (source, bitmap) = pair.Value;
+        if (token.IsCancellationRequested || version != _version || _base.Source is not null || PageRotation != startup.Rotation || _renderedInverted != startup.Invert)
+        {
+            source.Dispose();
+            return;
+        }
+        ShowBase(source, bitmap, startup.Rotation, startup.Invert,
+            bitmap.PixelWidth * LayoutScale / startup.Scale, bitmap.PixelHeight * LayoutScale / startup.Scale, version, startup.Scale);
     }
 
     /// <summary>Shows a page rendered ahead at another scale, stretched, until the bitmap at the right one is up.</summary>
@@ -1040,7 +1089,7 @@ internal sealed partial class PageView : Canvas
         return await ToSourceAsync(bitmap);
     }
 
-    private static Task<SoftwareBitmap> ToSoftwareBitmapAsync(PixelBuffer buffer, int x, int y, int width, int height, bool halve)
+    internal static Task<SoftwareBitmap> ToSoftwareBitmapAsync(PixelBuffer buffer, int x, int y, int width, int height, bool halve)
     {
         // Filling a new bitmap touches fresh memory, which took up to several milliseconds a page on
         // the UI thread; a background thread does that, and only the upload starts here.

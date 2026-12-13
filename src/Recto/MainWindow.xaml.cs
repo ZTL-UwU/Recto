@@ -203,6 +203,8 @@ public sealed partial class MainWindow : Window
             {
                 CompositionTarget.Rendering -= OnRendering;
                 StartupProbe.MarkWindowShown();
+                // Overlap copying and uploading the pre-rendered startup page with document layout once the window is up.
+                Controls.StartupRender.PrepareUpload(DispatcherQueue);
                 DispatcherQueue.TryEnqueue(() => _firstFrame.TrySetResult());
             }
             CompositionTarget.Rendering += OnRendering;
@@ -309,11 +311,17 @@ public sealed partial class MainWindow : Window
             var stamp = TakeEditStamp();
 
             (PdfDocument? Document, string? Password) loaded;
-            _loading++;
-            LoadingRing.IsActive = true;
+            var loadTask = LoadAsync(path, null);
+            // A preopened file is usually ready already; avoid toggling the indeterminate ring animation on for a synchronous hit.
+            bool showRing = !loadTask.IsCompleted;
+            if (showRing)
+            {
+                _loading++;
+                LoadingRing.IsActive = true;
+            }
             try
             {
-                loaded = await LoadAsync(path, null);
+                loaded = await loadTask;
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
             {
@@ -322,7 +330,7 @@ public sealed partial class MainWindow : Window
             }
             finally
             {
-                if (--_loading == 0) LoadingRing.IsActive = false;
+                if (showRing && --_loading == 0) LoadingRing.IsActive = false;
             }
             if (loaded.Document is not { } document) return;
             bool show = false;
@@ -452,8 +460,10 @@ public sealed partial class MainWindow : Window
         ShowCurrentView();
         // Size the sidebar and update title-bar chrome before the viewer lays out, so the
         // viewport (and the fit-width zoom the first pages render at) doesn't change afterwards.
+        // On the first document in a window, reserve the sidebar column width while keeping the
+        // sidebar's empty controls collapsed until FillSidebar runs after page 1 reaches the screen.
         _thumbnailRotation = existing?.Rotation ?? 0;
-        SetSidebarOpen(AppState.Preferences.SidebarOpen, persist: false);
+        SetSidebarOpen(AppState.Preferences.SidebarOpen, persist: false, deferVisuals: previous is null);
         UpdateChrome();
         UpdateTitle();
         Root.UpdateLayout();
@@ -472,6 +482,7 @@ public sealed partial class MainWindow : Window
         ClearAttachments();
         _sidebarToFill = (document, _entry, remember, remember && !encrypted);
         _sidebarTimer.Stop();
+        _sidebarTimer.Interval = TimeSpan.FromMilliseconds(250);
         _sidebarTimer.Start();
         _annotations.Clear();
         _annotationItems.Clear();
@@ -486,7 +497,12 @@ public sealed partial class MainWindow : Window
         {
             CompositionTarget.Rendering -= OnRendering;
             StartupProbe.MarkFirstPageDrawn();
-            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, FillSidebar);
+            if (_closed) return;
+            // Let page 1 reach DWM before realizing scroll bars (whose hover acrylic brush stalls initial
+            // DWM composition) and the sidebar's controls.
+            _sidebarTimer.Stop();
+            _sidebarTimer.Interval = TimeSpan.FromMilliseconds(50);
+            _sidebarTimer.Start();
         }
         CompositionTarget.Rendering += OnRendering;
     }
@@ -495,6 +511,13 @@ public sealed partial class MainWindow : Window
     private async void FillSidebar()
     {
         _sidebarTimer.Stop();
+        _sidebarTimer.Interval = TimeSpan.FromMilliseconds(250);
+        Viewer.EnableScrollBars();
+        if (_sidebarOpen && Sidebar.Visibility != Visibility.Visible)
+        {
+            Sidebar.Visibility = Visibility.Visible;
+            SidebarGrip.Visibility = Visibility.Visible;
+        }
         if (_sidebarToFill is not { } fill) return;
         _sidebarToFill = null;
         if (fill.Document != _document) return;
@@ -1230,16 +1253,17 @@ public sealed partial class MainWindow : Window
         Viewer.Focus(FocusState.Programmatic);
     }
 
-    private void SetSidebarOpen(bool open, bool persist = true)
+    private void SetSidebarOpen(bool open, bool persist = true, bool deferVisuals = false)
     {
         _sidebarOpen = open;
-        Sidebar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        SidebarGrip.Visibility = Sidebar.Visibility;
+        var visibility = open && !deferVisuals ? Visibility.Visible : Visibility.Collapsed;
+        Sidebar.Visibility = visibility;
+        SidebarGrip.Visibility = visibility;
         SidebarColumn.Width = open ? new GridLength(SidebarWidth()) : new GridLength(0);
         DocumentCard.CornerRadius = open ? new CornerRadius(8, 0, 0, 0) : new CornerRadius(0);
         DocumentCard.BorderThickness = open ? new Thickness(1, 1, 0, 0) : new Thickness(0, 1, 0, 0);
         if (persist) AppState.Preferences.SidebarOpen = open;
-        if (open) SyncThumbnailSelection();
+        if (open && !deferVisuals) SyncThumbnailSelection();
     }
 
     /// <summary>The user's chosen width, or by default just wide enough for the page thumbnails.</summary>
@@ -2027,6 +2051,11 @@ public sealed partial class MainWindow : Window
     private void ShowSearchPanel()
     {
         if (!_sidebarOpen) SetSidebarOpen(true, persist: false);
+        else if (Sidebar.Visibility != Visibility.Visible)
+        {
+            Sidebar.Visibility = Visibility.Visible;
+            SidebarGrip.Visibility = Visibility.Visible;
+        }
         // Results need more room than the thumbnails.
         SidebarColumn.Width = new GridLength(Math.Max(SidebarWidth(), SearchSidebarWidth));
         EnsureSearchView().Visibility = Visibility.Visible;
