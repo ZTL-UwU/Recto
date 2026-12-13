@@ -41,7 +41,7 @@ dotnet run --project tools/Recto.Tools -- bench --viewer --apps Recto,Edge --run
 dotnet run --project tools/Recto.Tools -- bench --thumbnail    # only the thumbnail handlers; opens no windows
 ```
 
-It publishes this checkout's Recto to `out\bench\recto`, and its File Explorer thumbnail handler (`src/Recto.Thumbnails`) with the `pdfium.dll` it loads to `out\bench\thumbnails\<runtime>`. The handler is built for the architecture of the benchmark's own process, which hosts it, rather than for Windows' as Recto is: they differ when an x64 dotnet runs on ARM64 Windows. It measures them against whichever of Microsoft Edge, Firefox, Adobe Acrobat, SumatraPDF, [Folio](https://github.com/Dethon/folio) and PowerToys are installed, on two documents generated into `out\bench\documents`: two pages of text, and 1,000 pages whose first page is a topographic map (a 15-megapixel image under some 140,000 contour line segments), the rest text with photos and charts.
+It publishes this checkout's Recto to `out\bench\recto`, and its File Explorer thumbnail handler (`src/Recto.Thumbnails`) with the `pdfium.dll` it loads to `out\bench\thumbnails\<runtime>`. The handler is built for the architecture of the benchmark's own process, which hosts it, rather than for Windows' as Recto is: they differ when an x64 dotnet runs on ARM64 Windows. It measures them against whichever of Microsoft Edge, Adobe Acrobat, SumatraPDF and PowerToys are installed (and Firefox and [Folio](https://github.com/Dethon/folio) when `--apps` names them), on two documents generated into `out\bench\documents`: two pages of text, and 1,000 pages whose first page is a topographic map (a 15-megapixel image under some 140,000 contour line segments), the rest text with photos and charts.
 
 `--pdf` measures PDFs of your own too, after those two: files, or folders whose PDFs it takes. Each is copied to `out\bench\documents\extra\<hash>\` with the magenta band added to page 1 (see below), as a small incremental update: the original bytes, then a copy of page 1's object with two more content streams, one before the page's own and one after it that draws the band last, and an xref section for them. So viewers load the same document plus one page object; the copy is made again when the original changes. `--pdf-skip` names apps not to run on them, such as a viewer that can't open one, which would otherwise wait `--timeout` seconds every run; the chart says they were skipped.
 
@@ -73,11 +73,11 @@ dotnet run --project tools/Recto.Tools -- chart out\bench\<date-time>\results.js
 | --- | --- | --- |
 | `--viewer` | | Measure only the viewers |
 | `--thumbnail` | | Measure only the thumbnail handlers; both, without either |
-| `--apps` | Recto,Edge,Firefox,Acrobat,Sumatra,Folio,PowerToys | Viewers and thumbnail handlers to measure; Recto, Acrobat and Sumatra are both |
+| `--apps` | Recto,Edge,Acrobat,Sumatra,PowerToys | Viewers and thumbnail handlers to measure; Recto, Acrobat and Sumatra are both. Firefox and Folio are only measured when named here (Folio also when `--folio` is given) |
 | `--runs` | 5 | Recorded runs per app and document |
 | `--warmup` | 1 | Unrecorded runs first |
 | `--recto <exe>` | | Measure this Recto build instead of publishing one, and the `Recto.Thumbnails.dll` next to it if there is one |
-| `--folio <exe>` | | Folio's `folio.exe`. Without this, the benchmark uses the one its installer put in `%LOCALAPPDATA%\Programs\Folio` (or wherever it was installed), or the newest portable `Downloads\folio-windows-x64*` folder, and skips Folio if there's neither. Only a `folio.exe` with `pdfium.dll` next to it counts, as other apps called Folio install to the same folder |
+| `--folio <exe>` | | Folio's `folio.exe`; giving it also measures Folio without `--apps` naming it. Without this, the benchmark uses the one its installer put in `%LOCALAPPDATA%\Programs\Folio` (or wherever it was installed), or the newest portable `Downloads\folio-windows-x64*` folder, and skips Folio if there's neither. Only a `folio.exe` with `pdfium.dll` next to it counts, as other apps called Folio install to the same folder |
 | `--pdf <files or folders>` | | Also measure these PDFs (a folder's `*.pdf`), comma separated |
 | `--pdf-skip <apps>` | | Apps not to run on the `--pdf` documents, as viewers or thumbnail handlers |
 | `--thumbnail-size` | 256 | Thumbnail size in pixels to ask for; 256 is what Explorer's Large icons view uses |

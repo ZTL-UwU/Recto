@@ -21,6 +21,9 @@ internal static class BenchCommand
     /// <summary>What --apps can name: viewers, and thumbnail handlers. Recto, Acrobat and Sumatra are both.</summary>
     public static readonly string[] All = [.. Viewer.All.Union(Handler.All)];
 
+    /// <summary>Apps measured only when --apps names them (or, for Folio, when --folio gives its exe).</summary>
+    public static readonly string[] NotByDefault = ["Firefox", "Folio"];
+
     public static async Task RunAsync(Options options)
     {
         var settings = new BenchSettings(
@@ -35,15 +38,16 @@ internal static class BenchCommand
         // Explorer's Large icons view.
         int thumbnailSize = (int)options.Number("thumbnail-size", 256);
         if (thumbnailSize is < 1 or > 10000) throw new ToolException("--thumbnail-size must be from 1 to 10000 pixels.");
-        var names = (options.List("apps") ?? All).Select(AppName).Distinct().ToList();
+        string? folio = options.String("folio") is { } folioOption ? Path.GetFullPath(folioOption) : null;
+        if (folio is not null && !File.Exists(folio)) throw new ToolException($"{folio} doesn't exist.");
+        var names = (options.List("apps") ?? All.Except(NotByDefault.Except(folio is null ? [] : ["Folio"])))
+            .Select(AppName).Distinct().ToList();
         var pdfs = options.List("pdf");
         var pdfSkip = (options.List("pdf-skip") ?? []).Select(AppName).Distinct().ToList();
         if (pdfSkip.Count > 0 && pdfs is null) throw new ToolException("--pdf-skip only applies to --pdf documents; there are none.");
         string? rectoOption = options.String("recto");
         string recto = rectoOption is not null ? Path.GetFullPath(rectoOption) : Repo.Path("out", "bench", "recto", "Recto.exe");
         if (rectoOption is not null && !File.Exists(recto)) throw new ToolException($"{recto} doesn't exist.");
-        string? folio = options.String("folio") is { } folioOption ? Path.GetFullPath(folioOption) : null;
-        if (folio is not null && !File.Exists(folio)) throw new ToolException($"{folio} doesn't exist.");
         string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
         string outDir = Path.GetFullPath(options.String("out") ?? Repo.Path("out", "bench", stamp));
         bool saveFrames = options.Flag("save-frames"), closeRunning = options.Flag("close-running");
