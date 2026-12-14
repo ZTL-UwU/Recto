@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="Recto.OutlinePanelView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Recto">
+    <TreeView
+        x:Name="OutlineTree"
+        Padding="0,0,4,12"
+        CanDragItems="False"
+        CanReorderItems="False"
+        ItemInvoked="OnOutlineInvoked"
+        SelectionMode="None">
+        <TreeView.ItemTemplate>
+            <DataTemplate x:DataType="TreeViewNode">
+                <TreeViewItem ToolTipService.ToolTip="{x:Bind local:MainWindow.OutlineTitle(Content)}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{x:Bind local:MainWindow.OutlineTitle(Content)}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock
+                            Grid.Column="1"
+                            Margin="0,0,12,0"
+                            VerticalAlignment="Center"
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            Style="{StaticResource CaptionTextBlockStyle}"
+                            Text="{x:Bind local:MainWindow.OutlinePage(Content)}" />
+                    </Grid>
+                </TreeViewItem>
+            </DataTemplate>
+        </TreeView.ItemTemplate>
+    </TreeView>
+</UserControl>

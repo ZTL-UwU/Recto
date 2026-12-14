@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using Windows.Graphics;
 
 namespace Recto.Pdf;
@@ -76,7 +77,7 @@ public sealed unsafe partial class PdfDocument
         if (bitmap == IntPtr.Zero) throw new InvalidDataException(Strings.Get("PrintPageNoMemory"));
         try
         {
-            RenderOnto(bitmap, p, width, height, page, x, y, sizeX, sizeY, quarter, flags, token);
+            RenderOnto(bitmap, p, width, height, buffer.Stride, page, x, y, sizeX, sizeY, quarter, flags, token);
         }
         finally
         {
@@ -98,13 +99,63 @@ public sealed unsafe partial class PdfDocument
     }
 
     /// <summary>Turns BGRA pixels grey, by perceived brightness.</summary>
-    private static void ToGray(byte* p, int length)
+    internal static void ToGray(byte* p, int length)
     {
-        for (int i = 0; i < length; i += 4)
+        int i = 0;
+        if (Vector256.IsHardwareAccelerated && length >= 32)
+        {
+            var mask = Vector256.Create(0xFFu);
+            var alphaMask = Vector256.Create(0xFF000000u);
+            var wB = Vector256.Create(29u);
+            var wG = Vector256.Create(150u);
+            var wR = Vector256.Create(77u);
+            var splat = Vector256.Create(0x00010101u);
+            int end = length - 32;
+            for (; i <= end; i += 32)
+            {
+                var px = Vector256.Load(p + i).AsUInt32();
+                var b = px & mask;
+                var g = (px >>> 8) & mask;
+                var r = (px >>> 16) & mask;
+                var gray = (b * wB + g * wG + r * wR) >>> 8;
+                ((px & alphaMask) | (gray * splat)).AsByte().Store(p + i);
+            }
+        }
+        if (Vector128.IsHardwareAccelerated && length - i >= 16)
+        {
+            var mask = Vector128.Create(0xFFu);
+            var alphaMask = Vector128.Create(0xFF000000u);
+            var wB = Vector128.Create(29u);
+            var wG = Vector128.Create(150u);
+            var wR = Vector128.Create(77u);
+            var splat = Vector128.Create(0x00010101u);
+            int end = length - 16;
+            for (; i <= end; i += 16)
+            {
+                var px = Vector128.Load(p + i).AsUInt32();
+                var b = px & mask;
+                var g = (px >>> 8) & mask;
+                var r = (px >>> 16) & mask;
+                var gray = (b * wB + g * wG + r * wR) >>> 8;
+                ((px & alphaMask) | (gray * splat)).AsByte().Store(p + i);
+            }
+        }
+        for (; i < length; i += 4)
         {
             byte g = (byte)((p[i] * 29 + p[i + 1] * 150 + p[i + 2] * 77) >> 8);
             p[i] = p[i + 1] = p[i + 2] = g;
         }
+    }
+
+    internal static void ToGray(byte* p, int width, int height, int stride)
+    {
+        int rowBytes = width * 4;
+        if (stride == rowBytes)
+        {
+            ToGray(p, rowBytes * height);
+            return;
+        }
+        for (int row = 0; row < height; row++) ToGray(p + (long)row * stride, rowBytes);
     }
 
     [StructLayout(LayoutKind.Sequential)]

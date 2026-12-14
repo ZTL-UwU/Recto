@@ -10,7 +10,7 @@ namespace Recto.Services;
 /// the running process over a named pipe and exit, so there is a single writer of the persisted
 /// state and opening several PDFs from Explorer doesn't start several processes.
 /// </summary>
-internal static class SingleInstance
+internal static partial class SingleInstance
 {
     private const string Header = "recto-open/1";
     private const string Ack = "ok";
@@ -20,7 +20,7 @@ internal static class SingleInstance
     // CurrentUserOnly restricts the pipe to this user on both ends. Copies in other folders (another
     // version, or development builds from other checkouts) run on their own instead of handing
     // their files to this one.
-    private static readonly string Name = $"Recto-{WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName}-{System.Diagnostics.Process.GetCurrentProcess().SessionId}-{CopyId()}";
+    private static readonly string Name = $"Recto-{WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName}-{GetSessionId()}-{CopyId()}";
     private static Mutex? _mutex;
 
     /// <summary>True if this process is the first one in the session; it should then call <see cref="Listen"/>.</summary>
@@ -137,9 +137,27 @@ internal static class SingleInstance
         }
     }
 
-    /// <summary>A short hash of the folder Recto runs from.</summary>
-    private static string CopyId() =>
-        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(AppContext.BaseDirectory.ToUpperInvariant())))[..8];
+    private static uint GetSessionId() => ProcessIdToSessionId(GetCurrentProcessId(), out uint session) ? session : 0;
+
+    /// <summary>A short FNV-1a hash of the folder Recto runs from (avoids loading CNG/BCrypt at startup).</summary>
+    private static string CopyId()
+    {
+        uint hash = 2166136261u;
+        foreach (char c in AppContext.BaseDirectory)
+        {
+            uint v = char.ToUpperInvariant(c);
+            hash = (hash ^ (v & 0xFF)) * 16777619u;
+            hash = (hash ^ (v >> 8)) * 16777619u;
+        }
+        return hash.ToString("X8", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    [LibraryImport("kernel32.dll")]
+    private static partial uint GetCurrentProcessId();
+
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ProcessIdToSessionId(uint processId, out uint sessionId);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint serverProcessId);

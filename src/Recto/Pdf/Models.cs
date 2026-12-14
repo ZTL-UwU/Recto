@@ -88,16 +88,33 @@ public sealed record InkDrawing(Point[][] Strokes, Color Color, double Width, by
     public IEnumerable<int> StrokesAt(Point point, double reach)
     {
         double limit = Width / 2 + reach;
+        double limitSq = limit * limit;
         for (int s = 0; s < Strokes.Length; s++)
         {
             var stroke = Strokes[s];
             for (int i = 0; i < stroke.Length; i++)
             {
-                if (Distance(point, stroke[i], stroke[Math.Min(i + 1, stroke.Length - 1)]) > limit) continue;
+                if (DistanceSquared(point, stroke[i], stroke[Math.Min(i + 1, stroke.Length - 1)]) > limitSq) continue;
                 yield return s;
                 break;
             }
         }
+    }
+
+    /// <summary>Allocation-free hit test for whether any stroke comes within <paramref name="reach"/> of <paramref name="point"/>.</summary>
+    public bool HasStrokeAt(Point point, double reach)
+    {
+        double limit = Width / 2 + reach;
+        double limitSq = limit * limit;
+        for (int s = 0; s < Strokes.Length; s++)
+        {
+            var stroke = Strokes[s];
+            for (int i = 0; i < stroke.Length; i++)
+            {
+                if (DistanceSquared(point, stroke[i], stroke[Math.Min(i + 1, stroke.Length - 1)]) <= limitSq) return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>The same drawing <paramref name="dx"/>, <paramref name="dy"/> away.</summary>
@@ -129,12 +146,13 @@ public sealed record InkDrawing(Point[][] Strokes, Color Color, double Width, by
         return left > right ? Rect.Empty : new Rect(left - Width / 2, top - Width / 2, right - left + Width, bottom - top + Width);
     }
 
-    /// <summary>Distance from a point to the segment from <paramref name="a"/> to <paramref name="b"/>.</summary>
-    private static double Distance(Point p, Point a, Point b)
+    /// <summary>Squared distance from a point to the segment from <paramref name="a"/> to <paramref name="b"/>.</summary>
+    private static double DistanceSquared(Point p, Point a, Point b)
     {
         double dx = b.X - a.X, dy = b.Y - a.Y, length = dx * dx + dy * dy;
         double t = length == 0 ? 0 : Math.Clamp(((p.X - a.X) * dx + (p.Y - a.Y) * dy) / length, 0, 1);
-        return Math.Sqrt(Math.Pow(p.X - a.X - t * dx, 2) + Math.Pow(p.Y - a.Y - t * dy, 2));
+        double rx = p.X - a.X - t * dx, ry = p.Y - a.Y - t * dy;
+        return rx * rx + ry * ry;
     }
 }
 
@@ -177,9 +195,10 @@ public sealed class PageText
 
     public int Count => CodePoints.Length;
 
+    internal TextLine[]? PrebuiltLines { get; init; }
     private TextLayout? _layout;
     /// <summary>The characters grouped into lines, for hit testing and highlighting.</summary>
-    public TextLayout Layout => _layout ??= new TextLayout(this);
+    public TextLayout Layout => _layout ??= PrebuiltLines is { } lines ? new TextLayout(this, lines) : new TextLayout(this);
 
     public string GetText(int start, int end)
     {

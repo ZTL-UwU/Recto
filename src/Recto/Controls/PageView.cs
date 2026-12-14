@@ -41,6 +41,7 @@ internal sealed partial class PageView : Canvas
     private const int MaxTilesPerBatch = 64;
 
     private readonly PdfDocument _document;
+    private readonly Canvas _content = new() { IsHitTestVisible = false };
     private readonly Image _base = new() { Stretch = Stretch.Fill, IsHitTestVisible = false };
     private readonly Canvas _tiles = new() { IsHitTestVisible = false };
     private readonly Canvas _overlay = new() { IsHitTestVisible = false };
@@ -49,6 +50,10 @@ internal sealed partial class PageView : Canvas
     private readonly Border _paper = new() { IsHitTestVisible = false };
     private readonly Dictionary<(int Col, int Row), Image> _tileImages = [];
     private readonly Dictionary<(int Col, int Row), TileBatch> _pendingTiles = [];
+    private readonly List<(int Col, int Row)> _dropTileScratch = [];
+    private readonly HashSet<TileBatch> _cancelBatchScratch = [];
+    private Dictionary<(int C0, int C1), int> _openRuns = [];
+    private Dictionary<(int C0, int C1), int> _nextRuns = [];
     /// <summary>Tiles from before the last <see cref="Invalidate"/>. They stay up until replaced: the bitmap under them is blurry.</summary>
     private readonly HashSet<(int Col, int Row)> _staleTiles = [];
     /// <summary>
@@ -72,7 +77,11 @@ internal sealed partial class PageView : Canvas
     /// <summary>The scale <see cref="_base"/> shows the page at.</summary>
     private double _shownBaseScale;
     /// <summary>A bitmap of the page lower in resolution than <see cref="_base"/>'s, which replaces it once tiles cover the view.</summary>
-    private (SoftwareBitmapSource Source, double Width, double Height, int Version, double Scale)? _heldBase;
+    private (SoftwareBitmapSource Source, SoftwareBitmap Bitmap, int Rotation, bool Inverted, double Width, double Height, int Version, double Scale)? _heldBase;
+    /// <summary>The bitmap currently held by <see cref="_base"/>, kept so page 0 thumbnails can downsample it without re-rendering.</summary>
+    private (SoftwareBitmap Bitmap, int Rotation, bool Inverted)? _baseBitmap;
+    private int _baseLeaseCount;
+    private readonly List<IDisposable> _deferredDispose = [];
     /// <summary>An annotation being moved, which is drawn over the page meanwhile.</summary>
     private PdfAnnotation? _leftOut;
 
@@ -82,15 +91,18 @@ internal sealed partial class PageView : Canvas
         PageIndex = pageIndex;
         _paper.Background = new SolidColorBrush(Colors.White);
         if (framed) Children.Add(_frameHost);
-        Children.Add(_paper);
-        Children.Add(_base);
-        Children.Add(_tiles);
-        Children.Add(_overlay);
+        _content.Children.Add(_paper);
+        _content.Children.Add(_base);
+        _content.Children.Add(_tiles);
+        _content.Children.Add(_overlay);
+        Children.Add(_content);
         foreach (var layer in _overlayLayers) _overlay.Children.Add(layer);
         if (framed) AttachFrame();
     }
 
     public int PageIndex { get; }
+    /// <summary>Whether the base bitmap is currently showing.</summary>
+    public bool HasBitmap => _base.Source is not null;
     /// <summary>Page size in display points, before user rotation.</summary>
     public Size PagePoints => _document.PageSizes[PageIndex];
     public int PageRotation { get; private set; }
@@ -133,8 +145,8 @@ internal sealed partial class PageView : Canvas
         ElementCompositionPreview.SetElementChildVisual(_frameHost, _outline);
 
         _clipGeometry = compositor.CreateRoundedRectangleGeometry();
-        foreach (var element in new UIElement[] { _paper, _base, _tiles, _overlay })
-            ElementCompositionPreview.GetElementVisual(element).Clip = compositor.CreateGeometricClip(_clipGeometry);
+        // One clip on the wrapper canvas avoids four separate DWM intermediate mask passes per page.
+        ElementCompositionPreview.GetElementVisual(_content).Clip = compositor.CreateGeometricClip(_clipGeometry);
         ActualThemeChanged += (_, _) => UpdateFrame();
     }
 
@@ -180,7 +192,7 @@ internal sealed partial class PageView : Canvas
         if (rotation != PageRotation)
         {
             // Old bitmaps have the wrong orientation; drop them.
-            Free(_base);
+            ReleaseBase();
             DiscardHeldBase();
             ClearTiles();
             _baseScale = 0;
@@ -338,16 +350,29 @@ internal sealed partial class PageView : Canvas
             : (C0: near.C0 - 1, R0: near.R0 - 1, C1: near.C1 + 1, R1: near.R1 + 1);
 
         bool InView((int Col, int Row) key) => _visibleTiles is { } v && key.Col >= v.C0 && key.Col <= v.C1 && key.Row >= v.R0 && key.Row <= v.R1;
-        foreach (var key in _tileImages.Keys.ToList())
+        if (_tileImages.Count > 0)
         {
-            if (key.Col < keep.C0 || key.Col > keep.C1 || key.Row < keep.R0 || key.Row > keep.R1 || (!InView(key) && _staleTiles.Contains(key))) DropTile(key);
+            _dropTileScratch.Clear();
+            foreach (var key in _tileImages.Keys)
+            {
+                if (key.Col < keep.C0 || key.Col > keep.C1 || key.Row < keep.R0 || key.Row > keep.R1 || (!InView(key) && _staleTiles.Contains(key)))
+                    _dropTileScratch.Add(key);
+            }
+            for (int i = 0; i < _dropTileScratch.Count; i++) DropTile(_dropTileScratch[i]);
         }
         // Batches still partly near the view finish; ones that scrolled away entirely stop.
-        foreach (var batch in _pendingTiles.Values.Distinct().ToList())
+        if (_pendingTiles.Count > 0)
         {
-            if (batch.Overlaps(near.C0, near.R0, near.C1, near.R1)) continue;
-            batch.Cts.Cancel();
-            foreach (var key in batch.Keys) _pendingTiles.Remove(key);
+            _cancelBatchScratch.Clear();
+            foreach (var batch in _pendingTiles.Values)
+            {
+                if (!batch.Overlaps(near.C0, near.R0, near.C1, near.R1)) _cancelBatchScratch.Add(batch);
+            }
+            foreach (var batch in _cancelBatchScratch)
+            {
+                batch.Cts.Cancel();
+                foreach (var key in batch.Keys) _pendingTiles.Remove(key);
+            }
         }
 
         // Cover near in as few passes as possible (every PDFium pass walks the whole page), giving
@@ -436,7 +461,7 @@ internal sealed partial class PageView : Canvas
         if (_heldBase is { } held)
         {
             _heldBase = null;
-            if (held.Version == _version) ShowBase(held.Source, held.Width, held.Height, held.Version, held.Scale);
+            if (held.Version == _version) ShowBase(held.Source, held.Bitmap, held.Rotation, held.Inverted, held.Width, held.Height, held.Version, held.Scale);
             else held.Source.Dispose();
         }
     }
@@ -465,10 +490,12 @@ internal sealed partial class PageView : Canvas
     {
         var done = new List<(int, int, int, int)>();
         // Runs still growing downwards: (first column, last column) -> top row.
-        var open = new Dictionary<(int C0, int C1), int>();
+        var open = _openRuns;
+        var next = _nextRuns;
+        open.Clear();
         for (int r = r0; r <= r1 + 1; r++)
         {
-            var next = new Dictionary<(int C0, int C1), int>();
+            next.Clear();
             for (int c = c0; r <= r1 && c <= c1; c++)
             {
                 if (!IsMissing(c, r)) continue;
@@ -487,8 +514,10 @@ internal sealed partial class PageView : Canvas
                 next[run] = r;
             }
             foreach (var ((oc0, oc1), top) in open) done.Add((oc0, top, oc1, r - 1));
-            open = next;
+            (open, next) = (next, open);
         }
+        _openRuns = open;
+        _nextRuns = next;
         return done;
     }
 
@@ -508,36 +537,90 @@ internal sealed partial class PageView : Canvas
         // A page rendered at startup, before the view was there, at the scale it was expected to want. At the same size
         // in pixels, it's the one (a scale off by less than that draws the same); otherwise it stands in until this one
         // is ready, as it wouldn't map 1:1 onto the screen.
-        var ahead = _leftOut is null ? _document.TakeRenderAhead(PageIndex, PageRotation, inverted) : null;
+        int rotation = PageRotation;
+        if ((_leftOut is null ? StartupRender.Take(_document, PageIndex, rotation, inverted) : null) is { } startup)
+        {
+            if (startup.Region.Width == region.Width && startup.Region.Height == region.Height)
+            {
+                (SoftwareBitmapSource Source, SoftwareBitmap Bitmap)? pair;
+                using (startup.Cts)
+                using (cts.Token.Register(startup.Cts.Cancel))
+                    pair = await startup.Upload;
+                if (cts.IsCancellationRequested || version != _version)
+                {
+                    pair?.Source.Dispose();
+                    return;
+                }
+                if (pair is { } ready)
+                {
+                    Rendered?.Invoke(this, EventArgs.Empty);
+                    double w = ready.Bitmap.PixelWidth * LayoutScale / scale, h = ready.Bitmap.PixelHeight * LayoutScale / scale;
+                    if (_tiled && _base.Source is not null && _baseVersion == version && scale * 1.02 < _shownBaseScale && !TilesCoverView())
+                    {
+                        _heldBase = (ready.Source, ready.Bitmap, rotation, inverted, w, h, version, scale);
+                        return;
+                    }
+                    ShowBase(ready.Source, ready.Bitmap, rotation, inverted, w, h, version, scale);
+                    return;
+                }
+            }
+            else
+            {
+                ShowStartupRender(startup, version, cts.Token);
+            }
+        }
+        var ahead = _leftOut is null ? _document.TakeRenderAhead(PageIndex, rotation, inverted) : null;
         bool useAhead = ahead is not null && ahead.Region.Width == region.Width && ahead.Region.Height == region.Height;
         if (ahead is not null && !useAhead) ShowRenderAhead(ahead, version, cts.Token);
         try
         {
-            using var buffer = await (useAhead ? AwaitRenderAhead(ahead!, cts.Token) : _document.RenderAsync(PageIndex, scale, PageRotation, region, inverted,
-                isVisible && !standIn ? WorkPriority.Visible : WorkPriority.Normal, cts.Token, without: _leftOut));
-            if (cts.IsCancellationRequested || version != _version) return;
-            if (buffer is null)
+            SoftwareBitmap bitmap;
+            if (useAhead)
             {
-                if (_baseCts == cts && !_tiled) ClearTiles();
+                using var buffer = await AwaitRenderAhead(ahead!, cts.Token);
+                if (cts.IsCancellationRequested || version != _version) return;
+                if (buffer is null)
+                {
+                    if (_baseCts == cts && !_tiled) ClearTiles();
+                    return;
+                }
+                Rendered?.Invoke(this, EventArgs.Empty);
+                bitmap = await ToSoftwareBitmapAsync(buffer, 0, 0, buffer.Width, buffer.Height, halve: false);
+            }
+            else
+            {
+                var rendered = await _document.RenderToSoftwareBitmapAsync(PageIndex, scale, rotation, region, inverted,
+                    isVisible && !standIn ? WorkPriority.Visible : WorkPriority.Normal, cts.Token, without: _leftOut);
+                if (rendered is null)
+                {
+                    if (!cts.IsCancellationRequested && version == _version && _baseCts == cts && !_tiled) ClearTiles();
+                    return;
+                }
+                bitmap = rendered;
+                if (!cts.IsCancellationRequested && version == _version) Rendered?.Invoke(this, EventArgs.Empty);
+            }
+            if (cts.IsCancellationRequested || version != _version)
+            {
+                bitmap.Dispose();
                 return;
             }
-            Rendered?.Invoke(this, EventArgs.Empty);
-            var source = await ToSourceAsync(buffer);
+            int pixelWidth = bitmap.PixelWidth, pixelHeight = bitmap.PixelHeight;
+            var source = await ToSourceAsync(bitmap);
             if (cts.IsCancellationRequested || version != _version)
             {
                 source.Dispose();
                 return;
             }
             // Size the image to its exact pixel dimensions so it maps 1:1 onto the screen.
-            double width = buffer.Width * LayoutScale / scale, height = buffer.Height * LayoutScale / scale;
+            double width = pixelWidth * LayoutScale / scale, height = pixelHeight * LayoutScale / scale;
             // Zooming in past where the page gets tiled draws it at a much lower resolution, which would show
             // over the view until the tiles arrive, so the sharper bitmap stays up until then.
             if (_tiled && _base.Source is not null && _baseVersion == version && scale * 1.02 < _shownBaseScale && !TilesCoverView())
             {
-                _heldBase = (source, width, height, version, scale);
+                _heldBase = (source, bitmap, rotation, inverted, width, height, version, scale);
                 return;
             }
-            ShowBase(source, width, height, version, scale);
+            ShowBase(source, bitmap, rotation, inverted, width, height, version, scale);
         }
         catch (OperationCanceledException)
         {
@@ -558,6 +641,24 @@ internal sealed partial class PageView : Canvas
         }
     }
 
+    /// <summary>Shows a pre-uploaded startup page at another scale, stretched, until the bitmap at the right one is up.</summary>
+    private async void ShowStartupRender(StartupRender.ReadyPage startup, int version, CancellationToken token)
+    {
+        (SoftwareBitmapSource Source, SoftwareBitmap Bitmap)? pair;
+        using (startup.Cts)
+        using (token.Register(startup.Cts.Cancel))
+            pair = await startup.Upload;
+        if (pair is null) return;
+        var (source, bitmap) = pair.Value;
+        if (token.IsCancellationRequested || version != _version || _base.Source is not null || PageRotation != startup.Rotation || _renderedInverted != startup.Invert)
+        {
+            source.Dispose();
+            return;
+        }
+        ShowBase(source, bitmap, startup.Rotation, startup.Invert,
+            bitmap.PixelWidth * LayoutScale / startup.Scale, bitmap.PixelHeight * LayoutScale / startup.Scale, version, startup.Scale);
+    }
+
     /// <summary>Shows a page rendered ahead at another scale, stretched, until the bitmap at the right one is up.</summary>
     private async void ShowRenderAhead(PdfDocument.RenderedAhead ahead, int version, CancellationToken token)
     {
@@ -565,13 +666,20 @@ internal sealed partial class PageView : Canvas
         {
             using var buffer = await AwaitRenderAhead(ahead, token);
             if (buffer is null || version != _version || _base.Source is not null) return;
-            var source = await ToSourceAsync(buffer);
+            var bitmap = await ToSoftwareBitmapAsync(buffer, 0, 0, buffer.Width, buffer.Height, halve: false);
+            if (version != _version || _base.Source is not null || PageRotation != ahead.Rotation || _renderedInverted != ahead.Invert)
+            {
+                bitmap.Dispose();
+                return;
+            }
+            int pixelWidth = bitmap.PixelWidth, pixelHeight = bitmap.PixelHeight;
+            var source = await ToSourceAsync(bitmap);
             if (version != _version || _base.Source is not null || PageRotation != ahead.Rotation || _renderedInverted != ahead.Invert)
             {
                 source.Dispose();
                 return;
             }
-            ShowBase(source, buffer.Width * LayoutScale / ahead.Scale, buffer.Height * LayoutScale / ahead.Scale, version, ahead.Scale);
+            ShowBase(source, bitmap, ahead.Rotation, ahead.Invert, pixelWidth * LayoutScale / ahead.Scale, pixelHeight * LayoutScale / ahead.Scale, version, ahead.Scale);
         }
         catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or InvalidDataException or COMException)
         {
@@ -590,19 +698,147 @@ internal sealed partial class PageView : Canvas
             return await ahead.Render;
     }
 
-    private void ShowBase(SoftwareBitmapSource source, double width, double height, int version, double scale)
+    private void ShowBase(SoftwareBitmapSource source, SoftwareBitmap bitmap, int rotation, bool inverted, double width, double height, int version, double scale)
     {
         _base.Width = width;
         _base.Height = height;
         var old = _base.Source;
         _base.Source = source;
-        (old as IDisposable)?.Dispose();
+        _baseBitmap = (bitmap, rotation, inverted);
+        DisposeOrDefer(old);
         _baseVersion = version;
         _shownBaseScale = scale;
         // Tiles on an untiled page were only left up until this arrived.
         if (!_tiled) ClearTiles();
         OnRedrawn();
         Shown?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ReleaseBase()
+    {
+        _baseBitmap = null;
+        var old = _base.Source;
+        _base.Source = null;
+        DisposeOrDefer(old);
+    }
+
+    private void DisposeOrDefer(ImageSource? source)
+    {
+        if (source is not IDisposable disposable) return;
+        if (_baseLeaseCount == 0) disposable.Dispose();
+        else _deferredDispose.Add(disposable);
+    }
+
+    /// <summary>
+    /// Area-downsamples the currently shown full-page bitmap on a background thread when it matches
+    /// <paramref name="rotation"/> and <paramref name="inverted"/> and is at least as large as the target,
+    /// avoiding redundant PDFium renders for sidebar and recent-file thumbnails.
+    /// </summary>
+    public async Task<SoftwareBitmap?> TryDownsampleBaseAsync(int rotation, bool inverted, int targetWidth, int targetHeight)
+    {
+        // During an edit the displayed bitmap can still show the old page or omit the drawing being moved.
+        int version = _version;
+        if (_baseVersion != version || _leftOut is not null) return null;
+        if (_baseBitmap is not { } current || current.Rotation != rotation || current.Inverted != inverted) return null;
+        var src = current.Bitmap;
+        if (src.PixelWidth < targetWidth || src.PixelHeight < targetHeight || targetWidth <= 0 || targetHeight <= 0) return null;
+        _baseLeaseCount++;
+        try
+        {
+            var thumbnail = await Task.Run(() => DownsampleBitmap(src, targetWidth, targetHeight));
+            if (version == _version) return thumbnail;
+            thumbnail.Dispose();
+            return null;
+        }
+        finally
+        {
+            if (--_baseLeaseCount == 0 && _deferredDispose.Count > 0)
+            {
+                foreach (var disposable in _deferredDispose) disposable.Dispose();
+                _deferredDispose.Clear();
+            }
+        }
+    }
+
+    private static unsafe SoftwareBitmap DownsampleBitmap(SoftwareBitmap src, int dstWidth, int dstHeight)
+    {
+        var dst = new SoftwareBitmap(BitmapPixelFormat.Bgra8, dstWidth, dstHeight, BitmapAlphaMode.Premultiplied);
+        bool done = false;
+        try
+        {
+            using var srcLock = src.LockBuffer(BitmapBufferAccessMode.Read);
+            using var dstLock = dst.LockBuffer(BitmapBufferAccessMode.Write);
+            var srcPlane = srcLock.GetPlaneDescription(0);
+            var dstPlane = dstLock.GetPlaneDescription(0);
+            using var srcRef = srcLock.CreateReference();
+            using var dstRef = dstLock.CreateReference();
+            var iid = new Guid("5b0d3235-4dba-4d44-865e-8f1d0e4fd04d");
+            Marshal.ThrowExceptionForHR(Marshal.QueryInterface(((IWinRTObject)srcRef).NativeObject.ThisPtr, in iid, out IntPtr srcAccess));
+            IntPtr dstAccess = IntPtr.Zero;
+            try
+            {
+                Marshal.ThrowExceptionForHR(Marshal.QueryInterface(((IWinRTObject)dstRef).NativeObject.ThisPtr, in iid, out dstAccess));
+                byte* srcPtr, dstPtr;
+                uint srcCap, dstCap;
+                var srcGet = (delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, int>)(*(void***)srcAccess)[3];
+                var dstGet = (delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, int>)(*(void***)dstAccess)[3];
+                Marshal.ThrowExceptionForHR(srcGet(srcAccess, &srcPtr, &srcCap));
+                Marshal.ThrowExceptionForHR(dstGet(dstAccess, &dstPtr, &dstCap));
+
+                // Match top-left cover/crop semantics for tall or wide pages whose thumbnail slot is capped.
+                int srcW = src.PixelWidth, srcH = src.PixelHeight;
+                double srcAspect = (double)srcH / srcW;
+                double dstAspect = (double)dstHeight / dstWidth;
+                if (srcAspect > dstAspect * 1.02) srcH = Math.Clamp((int)Math.Round(srcW * dstAspect), dstHeight, srcH);
+                else if (dstAspect > srcAspect * 1.02) srcW = Math.Clamp((int)Math.Round(srcH / dstAspect), dstWidth, srcW);
+
+                byte* srcBase = srcPtr + srcPlane.StartIndex;
+                byte* dstBase = dstPtr + dstPlane.StartIndex;
+                int srcStride = srcPlane.Stride, dstStride = dstPlane.Stride;
+
+                for (int dy = 0; dy < dstHeight; dy++)
+                {
+                    int y0 = (int)((long)dy * srcH / dstHeight);
+                    int y1 = Math.Max(y0 + 1, (int)((long)(dy + 1) * srcH / dstHeight));
+                    byte* dstRow = dstBase + (long)dy * dstStride;
+                    for (int dx = 0; dx < dstWidth; dx++)
+                    {
+                        int x0 = (int)((long)dx * srcW / dstWidth);
+                        int x1 = Math.Max(x0 + 1, (int)((long)(dx + 1) * srcW / dstWidth));
+                        uint sb = 0, sg = 0, sr = 0;
+                        uint count = (uint)((y1 - y0) * (x1 - x0));
+                        for (int sy = y0; sy < y1; sy++)
+                        {
+                            byte* row = srcBase + (long)sy * srcStride + x0 * 4;
+                            byte* end = row + (x1 - x0) * 4;
+                            for (; row < end; row += 4)
+                            {
+                                sb += row[0];
+                                sg += row[1];
+                                sr += row[2];
+                            }
+                        }
+                        uint half = count >> 1;
+                        int o = dx * 4;
+                        dstRow[o] = (byte)((sb + half) / count);
+                        dstRow[o + 1] = (byte)((sg + half) / count);
+                        dstRow[o + 2] = (byte)((sr + half) / count);
+                        dstRow[o + 3] = 255;
+                    }
+                }
+            }
+            finally
+            {
+                if (dstAccess != IntPtr.Zero) Marshal.Release(dstAccess);
+                Marshal.Release(srcAccess);
+            }
+            done = true;
+            return dst;
+        }
+        finally
+        {
+            if (!done) dst.Dispose();
+        }
     }
 
     private async void RenderTiles(TileBatch batch, double pxPerPoint, double pixelScale, bool inverted, int maxW, int maxH, WorkPriority priority)
@@ -804,7 +1040,7 @@ internal sealed partial class PageView : Canvas
         _baseCts?.Cancel();
         DiscardHeldBase();
         ClearTiles();
-        Free(_base);
+        ReleaseBase();
         foreach (var (action, _) in _whenRedrawn) action();
         _whenRedrawn.Clear();
     }
@@ -815,6 +1051,26 @@ internal sealed partial class PageView : Canvas
         using (var stream = bitmap.PixelBuffer.AsStream()) stream.Write(buffer.Span);
         bitmap.Invalidate();
         return bitmap;
+    }
+
+    /// <summary>Uploads a <see cref="SoftwareBitmap"/> rendered directly on <see cref="PdfWorker"/> with no copy or thread hop. Takes ownership of <paramref name="bitmap"/>.</summary>
+    internal static async Task<SoftwareBitmapSource> ToSourceAsync(SoftwareBitmap bitmap)
+    {
+        var source = new SoftwareBitmapSource();
+        try
+        {
+            // The source keeps the bitmap and copies it to the GPU again whenever it loses its copy there,
+            // such as after the image leaves the tree or the device is lost, so the bitmap stays open until
+            // the source is disposed, which closes it. Closing it before then crashes the next copy.
+            await source.SetBitmapAsync(bitmap);
+            return source;
+        }
+        catch
+        {
+            source.Dispose();
+            bitmap.Dispose();
+            throw;
+        }
     }
 
     internal static Task<SoftwareBitmapSource> ToSourceAsync(PixelBuffer buffer) => ToSourceAsync(buffer, 0, 0, buffer.Width, buffer.Height);
@@ -835,9 +1091,15 @@ internal sealed partial class PageView : Canvas
     /// </summary>
     internal static async Task<SoftwareBitmapSource> ToSourceAsync(PixelBuffer buffer, int x, int y, int width, int height, bool halve = false)
     {
+        var bitmap = await ToSoftwareBitmapAsync(buffer, x, y, width, height, halve);
+        return await ToSourceAsync(bitmap);
+    }
+
+    internal static Task<SoftwareBitmap> ToSoftwareBitmapAsync(PixelBuffer buffer, int x, int y, int width, int height, bool halve)
+    {
         // Filling a new bitmap touches fresh memory, which took up to several milliseconds a page on
         // the UI thread; a background thread does that, and only the upload starts here.
-        var bitmap = await Task.Run(() =>
+        return Task.Run(() =>
         {
             var bitmap = halve
                 ? new SoftwareBitmap(BitmapPixelFormat.Bgra8, Math.Max(1, width / 2), Math.Max(1, height / 2), BitmapAlphaMode.Premultiplied)
@@ -853,21 +1115,6 @@ internal sealed partial class PageView : Canvas
                 throw;
             }
         });
-        var source = new SoftwareBitmapSource();
-        try
-        {
-            // The source keeps the bitmap and copies it to the GPU again whenever it loses its copy there,
-            // such as after the image leaves the tree or the device is lost, so the bitmap stays open until
-            // the source is disposed, which closes it. Closing it before then crashes the next copy.
-            await source.SetBitmapAsync(bitmap);
-            return source;
-        }
-        catch
-        {
-            source.Dispose();
-            bitmap.Dispose();
-            throw;
-        }
     }
 
     private static unsafe void CopyPixels(PixelBuffer buffer, int x, int y, SoftwareBitmap bitmap, bool halve)
@@ -903,6 +1150,11 @@ internal sealed partial class PageView : Canvas
                         to[i] = (byte)((top[s] + top[s + 4] + bottom[s] + bottom[s + 4] + 2) >> 2);
                     }
                 }
+            }
+            else if (x == 0 && bitmap.PixelWidth == buffer.Width && plane.Stride == buffer.Stride)
+            {
+                long total = (long)plane.Stride * bitmap.PixelHeight;
+                Buffer.MemoryCopy(from, target + plane.StartIndex, total, total);
             }
             else
             {

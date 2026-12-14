@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<MenuFlyout
+    x:Class="Recto.MainMenuFlyout"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Placement="BottomEdgeAlignedRight">
+    <MenuFlyoutItem
+        x:Uid="OpenItem"
+        Click="OnOpen"
+        KeyboardAcceleratorTextOverride="Ctrl+O">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE8E5;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutItem
+        x:Uid="NewWindowItem"
+        Click="OnNewWindow"
+        KeyboardAcceleratorTextOverride="Ctrl+N">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE78B;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutSeparator x:Name="DocumentSeparator" />
+    <MenuFlyoutItem
+        x:Name="SaveCopyItem"
+        x:Uid="SaveCopyItem"
+        Click="OnSaveCopy"
+        KeyboardAcceleratorTextOverride="Ctrl+S">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE792;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutItem
+        x:Name="PrintItem"
+        x:Uid="PrintItem"
+        Click="OnPrint"
+        KeyboardAcceleratorTextOverride="Ctrl+P">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE749;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutSeparator x:Name="ViewSeparator" />
+    <ToggleMenuFlyoutItem
+        x:Name="ContinuousItem"
+        x:Uid="ContinuousItem"
+        Click="OnToggleContinuous" />
+    <ToggleMenuFlyoutItem
+        x:Name="DualItem"
+        x:Uid="DualItem"
+        Click="OnToggleDual" />
+    <ToggleMenuFlyoutItem
+        x:Name="OddLeftItem"
+        x:Uid="OddLeftItem"
+        Click="OnToggleOddLeft" />
+    <ToggleMenuFlyoutItem
+        x:Name="InvertItem"
+        x:Uid="InvertItem"
+        Click="OnToggleInvert"
+        KeyboardAcceleratorTextOverride="Ctrl+I" />
+    <MenuFlyoutSubItem x:Name="RotateItem" x:Uid="RotateItem">
+        <MenuFlyoutSubItem.Icon>
+            <FontIcon Glyph="&#xE7AD;" />
+        </MenuFlyoutSubItem.Icon>
+        <MenuFlyoutItem x:Uid="RotateLeftItem" Click="OnRotateLeft" />
+        <MenuFlyoutItem x:Uid="RotateRightItem" Click="OnRotateRight" />
+    </MenuFlyoutSubItem>
+    <MenuFlyoutSeparator x:Name="ModeSeparator" />
+    <MenuFlyoutItem
+        x:Name="FullscreenItem"
+        x:Uid="FullscreenItem"
+        Click="OnToggleFullscreen"
+        KeyboardAcceleratorTextOverride="F11">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE740;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutItem
+        x:Name="PresentItem"
+        x:Uid="PresentItem"
+        Click="OnPresent"
+        KeyboardAcceleratorTextOverride="F5">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE7F4;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutSeparator x:Name="InfoSeparator" />
+    <MenuFlyoutItem
+        x:Name="ReloadItem"
+        x:Uid="ReloadItem"
+        Click="OnReload"
+        KeyboardAcceleratorTextOverride="Ctrl+R">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE72C;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutItem
+        x:Name="ShowInFolderItem"
+        x:Uid="ShowInFolderItem"
+        Click="OnShowInFolder">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE838;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutItem
+        x:Name="PropertiesItem"
+        x:Uid="PropertiesItem"
+        Click="OnProperties">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE946;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutSeparator />
+    <MenuFlyoutItem
+        x:Uid="SettingsItem"
+        Click="OnSettings"
+        KeyboardAcceleratorTextOverride="Ctrl+,">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE713;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutItem
+        x:Uid="ShortcutsItem"
+        Click="OnShortcuts"
+        KeyboardAcceleratorTextOverride="Ctrl+?">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE765;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutItem x:Uid="AboutItem" Click="OnAbout">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE946;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+    <MenuFlyoutSeparator x:Name="CloseSeparator" />
+    <MenuFlyoutItem
+        x:Name="CloseItem"
+        x:Uid="CloseItem"
+        Click="OnCloseDocument"
+        KeyboardAcceleratorTextOverride="Ctrl+W">
+        <MenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE711;" />
+        </MenuFlyoutItem.Icon>
+    </MenuFlyoutItem>
+</MenuFlyout>

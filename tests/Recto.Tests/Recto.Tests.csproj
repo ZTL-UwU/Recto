@@ -13,6 +13,7 @@
   <!-- The UI-free parts of the app are compiled in directly; the app itself is a WinUI exe. -->
   <ItemGroup>
     <Compile Include="..\..\src\Recto\Pdf\*.cs" Link="App\Pdf\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\Recto\Services\AppState.cs" Link="App\Services\AppState.cs" />
     <Compile Include="..\..\src\Recto\Services\LaunchPolicy.cs" Link="App\Services\LaunchPolicy.cs" />
     <Compile Include="..\..\src\Recto\Printing\PrintLayout.cs" Link="App\Printing\PrintLayout.cs" />
     <!-- Their messages come through Strings, which the tests point at the English resources (LocalizationTests.cs). -->

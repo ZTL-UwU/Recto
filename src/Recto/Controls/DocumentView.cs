@@ -27,7 +27,7 @@ public sealed partial class DocumentView : UserControl
     public const double MinZoom = 0.1;
     public const double MaxZoom = 10;
 
-    private sealed record Row(int[] Pages, double Top, double Bottom);
+    private readonly record struct Row(int FirstPage, int PageCount, double Top, double Bottom);
 
     private readonly record struct TextPosition(int Page, int Caret) : IComparable<TextPosition>
     {
@@ -37,14 +37,17 @@ public sealed partial class DocumentView : UserControl
     private readonly Grid _root = new();
     private readonly ScrollViewer _scroller;
     private readonly Canvas _host = new() { Background = new SolidColorBrush(Colors.Transparent), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
-    private readonly Border _statusPill;
-    private readonly TextBlock _statusText = new() { TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 520 };
+    private Border? _statusPill;
+    private TextBlock? _statusText;
     private readonly Dictionary<int, PageView> _views = [];
     private readonly Dictionary<int, PageText> _texts = [];
     /// <summary>Text loads in progress, cancelled when their page leaves the view.</summary>
     private readonly Dictionary<int, (CancellationTokenSource Cts, WorkPriority Priority)> _textLoading = [];
     private readonly Dictionary<int, List<SearchHit>> _searchHits = [];
     private List<Row> _rows = [];
+    private readonly HashSet<int> _wantedScratch = [];
+    private readonly HashSet<int> _keepScratch = [];
+    private readonly List<int> _removeScratch = [];
     private Rect[] _pageRects = [];
     private PdfDocument? _document;
 
@@ -54,6 +57,11 @@ public sealed partial class DocumentView : UserControl
     private bool _oddPagesLeft;
     private bool _inverted;
     private bool _presentation;
+    /// <summary>
+    /// Scroll bars stay hidden until the first page has been shown: realizing their WinUI templates on the
+    /// initial document frame pulls in their hover acrylic brush and delays DWM composition by ~35–45 ms.
+    /// </summary>
+    private bool _scrollBarsDeferred = true;
     private (bool Continuous, bool Dual, ZoomMode Mode, double Zoom) _beforePresentation;
     /// <summary>
     /// Target view of a <see cref="SetPresentation"/> transition while the window finishes switching
@@ -158,8 +166,8 @@ public sealed partial class DocumentView : UserControl
             ZoomMode = Microsoft.UI.Xaml.Controls.ZoomMode.Enabled,
             MinZoomFactor = (float)MinZoom,
             MaxZoomFactor = (float)MaxZoom,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
             HorizontalScrollMode = ScrollMode.Auto,
             VerticalScrollMode = ScrollMode.Auto,
             IsTabStop = false,
@@ -176,27 +184,11 @@ public sealed partial class DocumentView : UserControl
         _holdTimer.Interval = TimeSpan.FromMilliseconds(HoldLimit);
         _holdTimer.IsRepeating = false;
         _scroller.SizeChanged += (_, _) => OnViewportSizeChanged();
-        ScrollBarHideFix.Attach(_scroller);
         // Ctrl can change while another window has the keys, so it's checked again when the pointer comes back.
         _scroller.AddHandler(PointerEnteredEvent, new PointerEventHandler((_, _) => UpdateScrollerZoomMode()), true);
         _scroller.AddHandler(PointerMovedEvent, new PointerEventHandler((_, _) => UpdateScrollerZoomMode()), true);
         _root.Children.Add(_scroller);
         _root.Children.Add(_middleScrollMarker);
-
-        _statusPill = new Border
-        {
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(12),
-            Padding = new Thickness(10, 5, 10, 6),
-            CornerRadius = new CornerRadius(6),
-            Visibility = Visibility.Collapsed,
-            IsHitTestVisible = false,
-            Child = _statusText,
-            Style = (Style)Application.Current.Resources["FloatingBorderStyle"],
-        };
-        _statusText.Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"];
-        _root.Children.Add(_statusPill);
         Content = _root;
 
         _host.PointerPressed += OnPointerPressed;
@@ -359,17 +351,45 @@ public sealed partial class DocumentView : UserControl
         UpdateHostAlignment();
         int page = Math.Clamp(restore?.Page ?? 0, 0, Math.Max(0, document.PageCount - 1));
         _currentPage = page;
+        _currentRow = RowIndexOf(page);
         UpdateAutomationName();
         // Pages are realized once the zoom mode has set the zoom: at the zoom the last document had, the first page
         // would be rendered for nothing, holding up the one that's shown.
         Relayout(realize: false);
         UpdateLayout();
-        if (_zoomMode == ZoomMode.Custom) SetZoom(restore?.Zoom ?? 1, keepMode: true);
-        else ApplyZoomMode();
-        ShowPage(page);
+        double targetZoom = _zoomMode == ZoomMode.Custom
+            ? Math.Clamp(restore?.Zoom ?? 1, MinZoom, MaxZoom)
+            : _scroller.ViewportWidth > 0
+                ? (_zoomMode == ZoomMode.FitWidth ? FitWidthZoom() : FitPageZoom())
+                : Zoom;
+        bool zoomChanged = Math.Abs(targetZoom - Zoom) >= 0.0005;
+        if (zoomChanged) _pendingZoom = (float)targetZoom;
+        // At a custom zoom the restored page can be entirely to the right of the viewport, e.g. a cover on its own.
+        double h = _zoomMode == ZoomMode.Custom
+            ? PageGeometry.CenteredPageOffset(_pageRects[page], _host.Width, _scroller.ViewportWidth, targetZoom)
+            : 0;
+        ScrollTo(h, PageTopOffset(page, targetZoom), zoomChanged ? (float)targetZoom : null, true);
+        if (zoomChanged) ZoomChanged?.Invoke(this, EventArgs.Empty);
+        SetCurrentPage(page);
         UpdateRealization(true);
         // Rendered ahead for a page that isn't in view after all.
         document.DiscardRenderAhead();
+        StartupRender.Discard(document);
+    }
+
+    /// <summary>
+    /// Enables scroll bars once the first page has had a chance to reach the screen (see <see cref="_scrollBarsDeferred"/>).
+    /// </summary>
+    internal void EnableScrollBars()
+    {
+        if (!_scrollBarsDeferred) return;
+        _scrollBarsDeferred = false;
+        if (!_presentation)
+        {
+            _scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+            _scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        }
+        ScrollBarHideFix.Attach(_scroller);
     }
 
     public void SetContinuous(bool value)
@@ -416,6 +436,12 @@ public sealed partial class DocumentView : UserControl
         foreach (var view in _views.Values) view.RefreshFrame();
         foreach (var page in _held) page.View.RefreshFrame();
     }
+
+    /// <summary>Downsamples an already-rendered full-page bitmap if <paramref name="pageIndex"/> is realized and matches.</summary>
+    internal Task<Windows.Graphics.Imaging.SoftwareBitmap?> TryDownsamplePageAsync(int pageIndex, int rotation, bool inverted, int width, int height) =>
+        _views.TryGetValue(pageIndex, out var view)
+            ? view.TryDownsampleBaseAsync(rotation, inverted, width, height)
+            : Task.FromResult<Windows.Graphics.Imaging.SoftwareBitmap?>(null);
 
     public void Rotate(int delta)
     {
@@ -911,10 +937,10 @@ public sealed partial class DocumentView : UserControl
         if (_document is null) return;
         if (_dual && (!_continuous || _presentation))
         {
-            if (_currentRow + 1 < _rows.Count) GoToPage(_rows[_currentRow + 1].Pages[0]);
+            if (_currentRow + 1 < _rows.Count) GoToPage(_rows[_currentRow + 1].FirstPage);
             return;
         }
-        int next = _dual ? _rows[Math.Min(_rows.Count - 1, RowIndexOf(_currentPage) + 1)].Pages[0] : _currentPage + 1;
+        int next = _dual ? _rows[Math.Min(_rows.Count - 1, RowIndexOf(_currentPage) + 1)].FirstPage : _currentPage + 1;
         if (next < _document.PageCount) GoToPage(next);
     }
 
@@ -924,7 +950,7 @@ public sealed partial class DocumentView : UserControl
         if (_dual)
         {
             int row = RowIndexOf(_currentPage);
-            if (row > 0) GoToPage(_rows[row - 1].Pages[0]);
+            if (row > 0) GoToPage(_rows[row - 1].FirstPage);
             else GoToPage(0);
             return;
         }
@@ -963,8 +989,15 @@ public sealed partial class DocumentView : UserControl
             {
                 _presentation = false;
                 (_continuous, _dual, _zoomMode, restoreZoom) = _beforePresentation;
-                _scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-                _scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+                if (_scrollBarsDeferred)
+                {
+                    EnableScrollBars();
+                }
+                else
+                {
+                    _scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                    _scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+                }
                 _root.Background = null;
             }
             UpdateHostAlignment();
@@ -1167,10 +1200,10 @@ public sealed partial class DocumentView : UserControl
     // ---------------------------------------------------------------- layout
 
     // Space around the pages (in 100% layout DIPs, so it scales with zoom).
-    public const double PageMargin = 48, PageTopMargin = 28;
+    public const double PageMargin = 48, PageTopMargin = 28, PageSpacing = 14;
     private double SideMargin => _presentation ? 0 : PageMargin;
     private double TopMargin => _presentation ? 0 : PageTopMargin;
-    private double Spacing => _presentation ? 0 : 14;
+    private double Spacing => _presentation ? 0 : PageSpacing;
 
     /// <summary>A page shown on its own sits in the middle of the view when it's smaller than it.</summary>
     private void UpdateHostAlignment() =>
@@ -1195,24 +1228,24 @@ public sealed partial class DocumentView : UserControl
         return new Point(q.X * BaseScale, q.Y * BaseScale);
     }
 
-    private List<int[]> BuildRowPages()
+    private int RowCount(int pageCount)
     {
-        var rows = new List<int[]>();
-        int n = _document?.PageCount ?? 0;
-        if (!_dual)
+        if (pageCount <= 0) return 0;
+        if (!_dual) return pageCount;
+        return _oddPagesLeft ? (pageCount + 1) / 2 : 1 + pageCount / 2;
+    }
+
+    private (int First, int Count) RowRange(int row, int pageCount)
+    {
+        if (!_dual) return (row, 1);
+        if (_oddPagesLeft)
         {
-            for (int i = 0; i < n; i++) rows.Add([i]);
-            return rows;
+            int first = row * 2;
+            return (first, first + 1 < pageCount ? 2 : 1);
         }
-        int start = 0;
-        if (!_oddPagesLeft && n > 0)
-        {
-            rows.Add([0]);
-            start = 1;
-        }
-        for (int i = start; i < n; i += 2)
-            rows.Add(i + 1 < n ? [i, i + 1] : [i]);
-        return rows;
+        if (row == 0) return (0, 1);
+        int start = row * 2 - 1;
+        return (start, start + 1 < pageCount ? 2 : 1);
     }
 
     private bool IsLeftPage(int index) => _oddPagesLeft ? index % 2 == 0 : index % 2 == 1;
@@ -1236,45 +1269,44 @@ public sealed partial class DocumentView : UserControl
             return;
         }
         int n = _document.PageCount;
-        var rowPages = BuildRowPages();
+        int rowCount = RowCount(n);
         _pageRects = new Rect[n];
         for (int i = 0; i < n; i++) _pageRects[i] = Rect.Empty;
 
         // Widths of the left and right columns so that spreads share a common spine.
         double maxLeft = 0, maxRight = 0, maxSingle = 0;
-        foreach (var pages in rowPages)
+        for (int p = 0; p < n; p++)
         {
-            foreach (var p in pages)
-            {
-                var s = LayoutSize(p);
-                if (!_dual) maxSingle = Math.Max(maxSingle, s.Width);
-                else if (IsLeftPage(p)) maxLeft = Math.Max(maxLeft, s.Width);
-                else maxRight = Math.Max(maxRight, s.Width);
-            }
+            var s = LayoutSize(p);
+            if (!_dual) maxSingle = Math.Max(maxSingle, s.Width);
+            else if (IsLeftPage(p)) maxLeft = Math.Max(maxLeft, s.Width);
+            else maxRight = Math.Max(maxRight, s.Width);
         }
         double contentWidth = _dual ? SideMargin * 2 + maxLeft + Spacing + maxRight : SideMargin * 2 + maxSingle;
         double spine = SideMargin + maxLeft + Spacing / 2;
 
-        _currentRow = Math.Clamp(_currentRow, 0, Math.Max(0, rowPages.Count - 1));
-        var rows = new List<Row>(rowPages.Count);
+        _currentRow = Math.Clamp(_currentRow, 0, Math.Max(0, rowCount - 1));
+        var rows = new List<Row>(rowCount);
         double y = TopMargin;
-        for (int r = 0; r < rowPages.Count; r++)
+        for (int r = 0; r < rowCount; r++)
         {
-            var pages = rowPages[r];
+            var (first, count) = RowRange(r, n);
             bool laidOut = (_continuous && !_presentation) || r == _currentRow;
-            double height = pages.Max(p => LayoutSize(p).Height);
+            double height = LayoutSize(first).Height;
+            if (count == 2) height = Math.Max(height, LayoutSize(first + 1).Height);
             if (!laidOut)
             {
-                rows.Add(new Row(pages, double.NaN, double.NaN));
+                rows.Add(new Row(first, count, double.NaN, double.NaN));
                 continue;
             }
-            foreach (var p in pages)
+            for (int k = 0; k < count; k++)
             {
+                int p = first + k;
                 var s = LayoutSize(p);
                 double x = !_dual ? (contentWidth - s.Width) / 2 : IsLeftPage(p) ? spine - Spacing / 2 - s.Width : spine + Spacing / 2;
                 _pageRects[p] = new Rect(Math.Round(x), Math.Round(y + (height - s.Height) / 2), s.Width, s.Height);
             }
-            rows.Add(new Row(pages, y, y + height));
+            rows.Add(new Row(first, count, y, y + height));
             y += height + Spacing;
         }
         _rows = rows;
@@ -1312,7 +1344,12 @@ public sealed partial class DocumentView : UserControl
     }
 
     /// <summary>The height of the tallest page in row <paramref name="row"/>, in layout DIPs.</summary>
-    private double RowHeight(int row) => _rows[row].Pages.Max(p => LayoutSize(p).Height);
+    private double RowHeight(int row)
+    {
+        var r = _rows[row];
+        double h = LayoutSize(r.FirstPage).Height;
+        return r.PageCount == 2 ? Math.Max(h, LayoutSize(r.FirstPage + 1).Height) : h;
+    }
 
     private void ApplyZoomMode(bool force = false)
     {
@@ -1535,8 +1572,9 @@ public sealed partial class DocumentView : UserControl
             var row = _rows[r];
             if (double.IsNaN(row.Top)) continue;
             if (row.Top > area.Bottom) break;
-            foreach (var p in row.Pages)
+            for (int k = 0; k < row.PageCount; k++)
             {
+                int p = row.FirstPage + k;
                 var rect = _pageRects[p];
                 if (!rect.IsEmpty && rect.Right >= area.Left && rect.Left <= area.Right) yield return p;
             }
@@ -1569,14 +1607,27 @@ public sealed partial class DocumentView : UserControl
             _prefetchTimer.Stop();
             _prefetchTimer.Start();
         }
-        var prefetch = jumped ? visible : new Rect(visible.X, visible.Y - visible.Height * 0.75, visible.Width, visible.Height * 2.5);
+        // On the initial open of a document, realize only pages actually in view so off-screen neighbors don't
+        // contend with page 1 on PDFium or the GPU upload queue; prefetch starts right after FirstPageShown.
+        var prefetch = (jumped || _awaitingFirstPage) ? visible : new Rect(visible.X, visible.Y - visible.Height * 0.75, visible.Width, visible.Height * 2.5);
         var keep = KeepRect(visible);
-        var wanted = PagesIn(prefetch).Take(80).ToHashSet();
-        var keepSet = PagesIn(keep).ToHashSet();
-
-        foreach (var index in _views.Keys.ToList())
+        _wantedScratch.Clear();
+        foreach (int p in PagesIn(prefetch))
         {
-            if (!keepSet.Contains(index)) RemoveView(index);
+            _wantedScratch.Add(p);
+            if (_wantedScratch.Count >= 80) break;
+        }
+        _keepScratch.Clear();
+        foreach (int p in PagesIn(keep)) _keepScratch.Add(p);
+
+        if (_views.Count > 0)
+        {
+            _removeScratch.Clear();
+            foreach (var index in _views.Keys)
+            {
+                if (!_keepScratch.Contains(index)) _removeScratch.Add(index);
+            }
+            for (int i = 0; i < _removeScratch.Count; i++) RemoveView(_removeScratch[i]);
         }
 
         double pixelScale = zoom * XamlRoot.RasterizationScale;
@@ -1584,7 +1635,7 @@ public sealed partial class DocumentView : UserControl
         // Tiles just past the view are drawn too, so scrolling a little shows them sharp from the start.
         double margin = Math.Min(PageView.TileSize / pixelScale, 128 / Math.Max(0.01, zoom));
         var ahead = new Rect(visible.X - margin, visible.Y - margin, visible.Width + 2 * margin, visible.Height + 2 * margin);
-        foreach (var index in wanted)
+        foreach (var index in _wantedScratch)
         {
             if (!_views.TryGetValue(index, out var view))
             {
@@ -1613,6 +1664,8 @@ public sealed partial class DocumentView : UserControl
                         if (_held.Count > 0 && _jumpDepth == 0 && HoldPagesShown()) ReleaseHeld();
                         if (!_awaitingFirstPage || !IsInView(page)) return;
                         _awaitingFirstPage = false;
+                        _prefetchTimer.Stop();
+                        _prefetchTimer.Start();
                         FirstPageShown?.Invoke(this, EventArgs.Empty);
                     };
                 }
@@ -1669,7 +1722,7 @@ public sealed partial class DocumentView : UserControl
         }
     }
 
-    private static bool HasBitmap(PageView view) => view.Children.OfType<Image>().Any(i => i.Source is not null);
+    private static bool HasBitmap(PageView view) => view.HasBitmap;
 
     private void RemoveView(int index)
     {
@@ -1704,6 +1757,9 @@ public sealed partial class DocumentView : UserControl
         UpdateAutomationName();
         CurrentPageChanged?.Invoke(this, EventArgs.Empty);
     }
+
+    /// <summary>Names the page by its label again, once the document's labels have loaded.</summary>
+    public void RefreshPageLabels() => UpdateAutomationName();
 
     /// <summary>Gives screen readers at least the position in the document. Page text isn't exposed yet.</summary>
     private void UpdateAutomationName()
@@ -2019,7 +2075,15 @@ public sealed partial class DocumentView : UserControl
         {
             var a = text.Annotations[i];
             // A drawing is only where its lines are: the rest of its bounds are for the text under it.
-            if (a.Ink is { } ink && ink.StrokesAt(display, 4 / Zoom).Any()) return a;
+            if (a.Ink is { } ink)
+            {
+                double reach = 4 / Zoom;
+                double pad = ink.Width / 2 + reach;
+                if (display.X >= a.Bounds.Left - pad && display.X <= a.Bounds.Right + pad
+                    && display.Y >= a.Bounds.Top - pad && display.Y <= a.Bounds.Bottom + pad
+                    && ink.HasStrokeAt(display, reach))
+                    return a;
+            }
             if (a.Kind is AnnotationKind.Note or AnnotationKind.Highlight or AnnotationKind.Underline or AnnotationKind.StrikeOut or AnnotationKind.Squiggly or AnnotationKind.FreeText
                 && a.Bounds.Contains(display)) return a;
         }
@@ -2645,15 +2709,38 @@ public sealed partial class DocumentView : UserControl
     {
         if (string.IsNullOrEmpty(text))
         {
-            _statusPill.Visibility = Visibility.Collapsed;
+            if (_statusPill is not null) _statusPill.Visibility = Visibility.Collapsed;
             return;
         }
-        _statusText.Text = text.Length > 300 ? text[..300] + "…" : text;
+        // Created on first hover so its acrylic brush isn't instantiated during document startup.
+        if (_statusPill is null)
+        {
+            _statusText = new TextBlock
+            {
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 520,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            };
+            _statusPill = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(12),
+                Padding = new Thickness(10, 5, 10, 6),
+                CornerRadius = new CornerRadius(6),
+                IsHitTestVisible = false,
+                Child = _statusText,
+                Style = (Style)Application.Current.Resources["FloatingBorderStyle"],
+            };
+            _root.Children.Add(_statusPill);
+        }
+        _statusText!.Text = text.Length > 300 ? text[..300] + "…" : text;
         _statusPill.Visibility = Visibility.Visible;
     }
 
     private void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        if (_scrollBarsDeferred && _document is not null) EnableScrollBars();
         _presentationTarget = null;
         if ((e.KeyModifiers & VirtualKeyModifiers.Control) == 0)
         {

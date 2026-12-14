@@ -29,6 +29,12 @@ public sealed class TextLayout
         Lines = BuildLines(text.CodePoints, text.Boxes, out _);
     }
 
+    internal TextLayout(PageText text, TextLine[] lines)
+    {
+        _text = text;
+        Lines = lines;
+    }
+
     /// <param name="blocks">Ranges [first, end) of lines forming a block.</param>
     private static TextLine[] BuildLines(int[] codePoints, Rect[] boxes, out List<(int First, int End)> blocks)
     {
@@ -96,10 +102,17 @@ public sealed class TextLayout
     /// <returns>The reordered characters and, for each original index, its new one; null when the order is unchanged.</returns>
     public static (int[] CodePoints, Rect[] Boxes, int[]? Map) ToReadingOrder(int[] codePoints, Rect[] boxes)
     {
+        var (cp, bx, map, _) = ToReadingOrderWithLines(codePoints, boxes);
+        return (cp, bx, map);
+    }
+
+    /// <summary>Like <see cref="ToReadingOrder"/>, also returning the built lines so <see cref="PageText.Layout"/> doesn't rebuild them on the UI thread.</summary>
+    internal static (int[] CodePoints, Rect[] Boxes, int[]? Map, TextLine[] Lines) ToReadingOrderWithLines(int[] codePoints, Rect[] boxes)
+    {
         var lines = BuildLines(codePoints, boxes, out var blocks);
         int n = blocks.Count;
         // The ordering compares every pair of blocks against every other block.
-        if (n < 2 || n > 300) return (codePoints, boxes, null);
+        if (n < 2 || n > 300) return (codePoints, boxes, null, lines);
 
         var rects = new Rect[n];
         var spans = new (int Start, int End)[n];
@@ -116,7 +129,7 @@ public sealed class TextLayout
         var order = ReadingOrder(rects);
         bool unchanged = true;
         for (int i = 0; i < n && unchanged; i++) unchanged = order[i] == i;
-        if (unchanged) return (codePoints, boxes, null);
+        if (unchanged) return (codePoints, boxes, null, lines);
 
         var newCodePoints = new List<int>(codePoints.Length + n * 2);
         var newBoxes = new List<Rect>(codePoints.Length + n * 2);
@@ -139,7 +152,9 @@ public sealed class TextLayout
                 newBoxes.Add(Rect.Empty);
             }
         }
-        return ([.. newCodePoints], [.. newBoxes], map);
+        int[] reorderedCodePoints = [.. newCodePoints];
+        Rect[] reorderedBoxes = [.. newBoxes];
+        return (reorderedCodePoints, reorderedBoxes, map, BuildLines(reorderedCodePoints, reorderedBoxes, out _));
     }
 
     /// <summary>How much of the narrower of two blocks may overlap the other horizontally with them still side by side.</summary>
@@ -159,29 +174,55 @@ public sealed class TextLayout
         // blocks that only touch at their edges are still side by side.
         static bool Stacked(Rect a, Rect b) => Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left) > Math.Min(a.Width, b.Width) * SideBySideOverlap;
 
+        var mids = new double[n];
+        var centers = new double[n];
+        var byMid = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            mids[i] = Mid(rects[i]);
+            centers[i] = Center(rects[i]);
+            byMid[i] = i;
+        }
+        Array.Sort(byMid, (x, y) => mids[x].CompareTo(mids[y]));
+
         var after = new List<int>[n];
         var pending = new int[n];
         for (int a = 0; a < n; a++) after[a] = [];
         for (int a = 0; a < n; a++)
         {
+            Rect ra = rects[a];
+            double midA = mids[a], centerA = centers[a];
             for (int b = 0; b < n; b++)
             {
                 if (a == b) continue;
-                Rect ra = rects[a], rb = rects[b];
+                Rect rb = rects[b];
+                double midB = mids[b], centerB = centers[b];
                 bool before = false;
                 if (Stacked(ra, rb))
                 {
-                    before = Mid(ra) < Mid(rb) || (Mid(ra) == Mid(rb) && (Center(ra) < Center(rb) || (Center(ra) == Center(rb) && a < b)));
+                    before = midA < midB || (midA == midB && (centerA < centerB || (centerA == centerB && a < b)));
                 }
-                else if (Center(ra) < Center(rb))
+                else if (centerA < centerB)
                 {
                     before = true;
-                    double top = Math.Min(Mid(ra), Mid(rb)), bottom = Math.Max(Mid(ra), Mid(rb));
-                    for (int c = 0; c < n && before; c++)
+                    double top = Math.Min(midA, midB), bottom = Math.Max(midA, midB);
+                    // Binary search for the first block with mid > top, then scan only until mid >= bottom.
+                    int lo = 0, hi = n;
+                    while (lo < hi)
                     {
+                        int m = (lo + hi) >> 1;
+                        if (mids[byMid[m]] <= top) lo = m + 1;
+                        else hi = m;
+                    }
+                    for (int idx = lo; idx < n && mids[byMid[idx]] < bottom; idx++)
+                    {
+                        int c = byMid[idx];
                         if (c == a || c == b) continue;
-                        double mid = Mid(rects[c]);
-                        if (mid > top && mid < bottom && Stacked(rects[c], ra) && Stacked(rects[c], rb)) before = false;
+                        if (Stacked(rects[c], ra) && Stacked(rects[c], rb))
+                        {
+                            before = false;
+                            break;
+                        }
                     }
                 }
                 if (!before) continue;

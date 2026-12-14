@@ -37,7 +37,29 @@ internal static class SidebarLayout
     public static double Width(IReadOnlyList<Size>? sizes, int rotation)
     {
         if (Services.AppState.Preferences.SidebarWidthOverride is { } width) return Math.Clamp(width, 150, 520);
-        double thumbnail = sizes is { Count: > 0 } ? ThumbnailSizes(sizes, rotation).Max(s => s.Width) : ThumbnailWidth * 0.82;
+        double thumbnail;
+        if (sizes is { Count: > 0 })
+        {
+            double scale = double.MaxValue;
+            for (int i = 0; i < sizes.Count; i++)
+            {
+                var s = sizes[i].Turned(rotation);
+                double sScale = (s.Width >= s.Height ? ThumbnailWidth : ThumbnailWidth * 0.82) / s.Width;
+                if (sScale < scale) scale = sScale;
+            }
+            thumbnail = 4;
+            for (int i = 0; i < sizes.Count; i++)
+            {
+                var s = sizes[i].Turned(rotation);
+                double k = Math.Max(scale, ThumbnailWidth * 0.25 / Math.Max(s.Width, s.Height));
+                double w = Math.Max(4, Math.Round(s.Width * k));
+                if (w > thumbnail) thumbnail = w;
+            }
+        }
+        else
+        {
+            thumbnail = ThumbnailWidth * 0.82;
+        }
         // Item padding (10 on each side) plus a roomy gutter on each side of the list.
         return Math.Clamp(thumbnail + 20 + 2 * 28, 150, 520);
     }

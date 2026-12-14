@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<MenuFlyout
+    x:Class="Recto.ZoomMenuFlyout"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Placement="Bottom">
+    <RadioMenuFlyoutItem
+        x:Name="FitPageItem"
+        x:Uid="FitPageItem"
+        Click="OnFitPage"
+        GroupName="zoom">
+        <RadioMenuFlyoutItem.Icon>
+            <FontIcon Glyph="&#xE9A6;" />
+        </RadioMenuFlyoutItem.Icon>
+    </RadioMenuFlyoutItem>
+    <RadioMenuFlyoutItem
+        x:Name="FitWidthItem"
+        x:Uid="FitWidthItem"
+        Click="OnFitWidth"
+        GroupName="zoom">
+        <RadioMenuFlyoutItem.Icon>
+            <!--  Segoe Fluent has no fit-width glyph; this is the E9A6 frame with a ↔ arrow.  -->
+            <PathIcon Data="M2,2H14A2,2,0,0,1,16,4V12A2,2,0,0,1,14,14H2A2,2,0,0,1,0,12V4A2,2,0,0,1,2,2Z M2,3A1,1,0,0,0,1,4V12A1,1,0,0,0,2,13H14A1,1,0,0,0,15,12V4A1,1,0,0,0,14,3Z M3.146,7.646L5.146,5.646A0.5,0.5,0,0,1,5.854,6.354L4.707,7.5H11.293L10.146,6.354A0.5,0.5,0,0,1,10.854,5.646L12.854,7.646A0.5,0.5,0,0,1,12.854,8.354L10.854,10.354A0.5,0.5,0,0,1,10.146,9.646L11.293,8.5H4.707L5.854,9.646A0.5,0.5,0,0,1,5.146,10.354L3.146,8.354A0.5,0.5,0,0,1,3.146,7.646Z" />
+        </RadioMenuFlyoutItem.Icon>
+    </RadioMenuFlyoutItem>
+    <MenuFlyoutSeparator />
+    <MenuFlyoutItem Click="OnZoomPreset" Tag="0.5" />
+    <MenuFlyoutItem Click="OnZoomPreset" Tag="0.75" />
+    <MenuFlyoutItem
+        Click="OnZoomPreset"
+        KeyboardAcceleratorTextOverride="Ctrl+0"
+        Tag="1" />
+    <MenuFlyoutItem Click="OnZoomPreset" Tag="1.25" />
+    <MenuFlyoutItem Click="OnZoomPreset" Tag="1.5" />
+    <MenuFlyoutItem Click="OnZoomPreset" Tag="2" />
+    <MenuFlyoutItem Click="OnZoomPreset" Tag="4" />
+</MenuFlyout>

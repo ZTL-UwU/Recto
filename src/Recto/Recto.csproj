@@ -29,6 +29,10 @@
          at startup. Like the thumbnail handler, that needs the MSVC linker (Visual Studio's C++ build
          tools); `dotnet build` still runs on the JIT. -->
     <PublishAot>true</PublishAot>
+    <IlcInstructionSet Condition="'$(RuntimeIdentifier)' == 'win-x64'">x86-64-v2</IlcInstructionSet>
+    <EventSourceSupport>false</EventSourceSupport>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
     <!-- Also warns about classes that implement .NET interfaces C#/WinRT maps to WinRT ones (IDisposable,
          collections) without being partial, which breaks them under AOT if they're handed to WinRT. -->
     <CsWinRTAotWarningLevel>2</CsWinRTAotWarningLevel>

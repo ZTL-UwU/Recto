@@ -19,6 +19,17 @@ public sealed class TextSearchTests
     }
 
     [Fact]
+    public void PagesWithoutHits_DontShareAListCallersCanChange()
+    {
+        var first = Find("no match here", "absent");
+        first.Add(new SearchHit { PageIndex = 0, CharIndex = 0, Length = 1, PageText = "x" });
+        Assert.Empty(Find("no match here", "absent"));
+        var prepared = TextSearch.Prepare("absent", Defaults);
+        Assert.Empty(TextSearch.Find("no match here", 0, prepared, new TextSearch.SearchBuffer()));
+        Assert.Empty(TextSearch.EmptyHits);
+    }
+
+    [Fact]
     public void HitsDoNotOverlap()
     {
         Assert.Equal([(0, 2), (2, 4)], Ranges(Find("aaaaa", "aa")));

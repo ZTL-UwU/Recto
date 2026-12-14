@@ -43,9 +43,10 @@ public static class Program
         // Hand the files to the running instance. If it doesn't answer (it may be closing), carry on alone. And if
         // it's the old process, still sending a print job, carry on alone too: it would show them in the old language.
         if (!IsPrimary && RestartedFrom is null && SingleInstance.TryForward(StartupFiles)) return;
-        Languages.Initialize();
-        // Opening the first file doesn't need a window, so it's done while XAML starts.
+        Languages.InitializeManaged();
+        // Opening the first file doesn't need a window, so it's done in parallel with WinRT globalization and XAML startup.
         if (StartupFiles.Count > 0) _preopened = (StartupFiles[0], PreopenAsync(StartupFiles[0]));
+        Languages.ApplyOverride();
         XamlGeneratedProgram.XamlGeneratedMain();
     }
 
@@ -82,7 +83,9 @@ public static class Program
         if (TakePreopened(path) is not { } document) return;
         document.ContinueWith(t =>
         {
-            if (t.IsCompletedSuccessfully) t.Result.Dispose();
+            if (!t.IsCompletedSuccessfully) return;
+            Controls.StartupRender.Discard(t.Result);
+            t.Result.Dispose();
         }, TaskScheduler.Default);
     }
 

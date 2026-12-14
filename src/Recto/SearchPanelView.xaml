@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="Recto.SearchPanelView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Recto">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <AutoSuggestBox
+            x:Name="SearchBox"
+            x:Uid="SearchBox"
+            Margin="12,2,12,4"
+            QueryIcon="Find"
+            QuerySubmitted="OnSearchSubmitted"
+            TextBoxStyle="{StaticResource SearchTextBoxStyle}"
+            TextChanged="OnSearchTextChanged" />
+        <Grid
+            Grid.Row="1"
+            Margin="16,0,8,6"
+            ColumnSpacing="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock
+                    x:Name="SearchStatus"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Text="" />
+            </StackPanel>
+            <ToggleButton
+                x:Name="MatchCaseToggle"
+                x:Uid="MatchCaseToggle"
+                Grid.Column="1"
+                Click="OnSearchOptionChanged"
+                Style="{StaticResource ToolbarToggleStyle}">
+                <TextBlock FontSize="14" Text="Aa" />
+            </ToggleButton>
+            <ToggleButton
+                x:Name="WholeWordToggle"
+                x:Uid="WholeWordToggle"
+                Grid.Column="2"
+                Click="OnSearchOptionChanged"
+                Style="{StaticResource ToolbarToggleStyle}">
+                <TextBlock
+                    FontSize="14"
+                    Text="ab"
+                    TextDecorations="Underline" />
+            </ToggleButton>
+            <Button
+                x:Uid="PreviousResultButton"
+                Grid.Column="3"
+                Click="OnPreviousResult"
+                Style="{StaticResource ToolbarButtonStyle}">
+                <FontIcon FontSize="14" Glyph="&#xE70E;" />
+            </Button>
+            <Button
+                x:Uid="NextResultButton"
+                Grid.Column="4"
+                Click="OnNextResult"
+                Style="{StaticResource ToolbarButtonStyle}">
+                <FontIcon FontSize="14" Glyph="&#xE70D;" />
+            </Button>
+        </Grid>
+        <ListView
+            x:Name="SearchResultList"
+            Grid.Row="2"
+            Padding="0,0,0,12"
+            ContainerContentChanging="OnSearchContainerContentChanging"
+            IsItemClickEnabled="True"
+            ItemClick="OnSearchResultClick"
+            SelectionMode="Single">
+            <!--  None: results are replaced as the query is typed and added in batches, and each would animate in  -->
+            <ListView.ItemContainerTransitions>
+                <TransitionCollection />
+            </ListView.ItemContainerTransitions>
+            <!--
+                The selected result is marked by the template's own indicator: a list item's animates in, and does so
+                again from the item's top whenever the list is reset as results are added
+            -->
+            <ListView.Resources>
+                <x:Boolean x:Key="ListViewItemSelectionIndicatorVisualEnabled">False</x:Boolean>
+            </ListView.Resources>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="local:SearchItem">
+                    <Grid Padding="0,7" ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock
+                            MaxLines="2"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="Wrap" />
+                        <TextBlock
+                            Grid.Column="1"
+                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                            Style="{StaticResource CaptionTextBlockStyle}"
+                            Text="{x:Bind Page}" />
+                        <!--  Where a list item draws its selection indicator, at the left of its background  -->
+                        <Rectangle
+                            Grid.ColumnSpan="2"
+                            Width="3"
+                            Height="16"
+                            Margin="-12,0,0,0"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Center"
+                            Fill="{ThemeResource ListViewItemSelectionIndicatorBrush}"
+                            RadiusX="1.5"
+                            RadiusY="1.5"
+                            Visibility="{x:Bind IsCurrent, Mode=OneWay}" />
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+    </Grid>
+</UserControl>

@@ -147,7 +147,8 @@ public static class AppState
         lock (Gate) return _state.Recent.FirstOrDefault(r => string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
     }
 
-    public static void Touch(RecentDocument entry)
+    /// <summary>Updates the list immediately. The window saves it with the view size or the closing position.</summary>
+    public static void RecordOpen(RecentDocument entry)
     {
         lock (Gate)
         {
@@ -159,7 +160,6 @@ public static class AppState
                 _state.Recent.RemoveRange(MaxRecent, _state.Recent.Count - MaxRecent);
             }
         }
-        Save();
         RecentChanged?.Invoke(null, EventArgs.Empty);
     }
 
@@ -174,7 +174,7 @@ public static class AppState
     /// <summary>Turns the recent documents list on or off. While it's off the list is kept, but hidden and not added to.</summary>
     public static void SetRememberRecent(bool remember)
     {
-        Preferences.RememberRecent = remember;
+        lock (Gate) Preferences.RememberRecent = remember;
         Save();
         RecentChanged?.Invoke(null, EventArgs.Empty);
     }
@@ -192,6 +192,27 @@ public static class AppState
 
     /// <summary>Removes the start page thumbnail of a document, if there is one.</summary>
     public static void DeleteThumbnail(string documentPath) => TryDelete(ThumbnailPathFor(documentPath));
+
+    /// <summary>A late preview mustn't undo a removal, even if the same path has since been opened again.</summary>
+    public static void SaveThumbnail(RecentDocument entry, byte[] png)
+    {
+        // Write outside the lock, then check the original entry and publish atomically with respect to ClearRecent and Remove.
+        Directory.CreateDirectory(ThumbnailFolder);
+        string temp = Path.Combine(ThumbnailFolder, Path.GetRandomFileName());
+        try
+        {
+            File.WriteAllBytes(temp, png);
+            lock (Gate)
+            {
+                if (!Preferences.RememberRecent || !_state.Recent.Contains(entry)) return;
+                File.Move(temp, entry.ThumbnailPath, overwrite: true);
+            }
+        }
+        finally
+        {
+            TryDelete(temp);
+        }
+    }
 
     public static string ThumbnailPathFor(string documentPath)
     {

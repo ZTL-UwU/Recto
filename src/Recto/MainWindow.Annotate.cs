@@ -41,14 +41,25 @@ public sealed partial class MainWindow
     private AnnotationTool _styledTool = AnnotationTool.Pen;
     /// <summary>The tool the color swatches were last made for.</summary>
     private AnnotationTool? _swatchesTool;
+    private AnnotateBarView? _annotateBar;
+
+    private bool IsAnnotateOpen => _annotateBar is { Visibility: Visibility.Visible };
 
     private void SetupAnnotateBar()
     {
         Viewer.ToolChanged += (_, _) => UpdateAnnotateBar();
         Viewer.SelectedDrawingChanged += (_, _) => UpdateAnnotateBar();
+    }
+
+    private AnnotateBarView EnsureAnnotateBar()
+    {
+        if (_annotateBar is not null) return _annotateBar;
+        _annotateBar = new AnnotateBarView(this) { Visibility = Visibility.Collapsed };
         // The menu takes the focus, which would close a text box being typed before a size could be picked for it.
-        AnnotateSizeMenu.Opening += (_, _) => Viewer.HoldTextEdit(true);
-        AnnotateSizeMenu.Closed += (_, _) => Viewer.HoldTextEdit(false);
+        _annotateBar.SizeMenu.Opening += (_, _) => Viewer.HoldTextEdit(true);
+        _annotateBar.SizeMenu.Closed += (_, _) => Viewer.HoldTextEdit(false);
+        DocumentSurface.Children.Insert(DocumentSurface.Children.IndexOf(LoadingRing), _annotateBar);
+        return _annotateBar;
     }
 
     private static int ToRgb(Color color) => color.R << 16 | color.G << 8 | color.B;
@@ -74,43 +85,47 @@ public sealed partial class MainWindow
 
     private void SetAnnotateOpen(bool open)
     {
-        bool isOpen = AnnotateBar.Visibility == Visibility.Visible;
+        bool isOpen = IsAnnotateOpen;
         AnnotateToggle.IsChecked = open;
         if (open == isOpen) return;
-        AnnotateBar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        var bar = open ? EnsureAnnotateBar() : _annotateBar;
+        if (bar is not null) bar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         SetAnnotateTool(open ? _styledTool : AnnotationTool.None);
     }
 
     private void OnToggleAnnotate(object sender, RoutedEventArgs e) => SetAnnotateOpen(AnnotateToggle.IsChecked == true);
 
-    private void OnAnnotateToolClick(object sender, RoutedEventArgs e)
+    internal void HandleAnnotateToolClick(object sender, RoutedEventArgs e)
     {
+        if (_annotateBar is not { } bar) return;
         var button = (ToggleButton)sender;
-        var tool = button == PenTool ? AnnotationTool.Pen : button == HighlighterTool ? AnnotationTool.Highlighter : button == EraserTool ? AnnotationTool.Eraser : AnnotationTool.Text;
+        var tool = button == bar.Pen ? AnnotationTool.Pen : button == bar.Highlighter ? AnnotationTool.Highlighter : button == bar.Eraser ? AnnotationTool.Eraser : AnnotationTool.Text;
         // Off again leaves no tool, for selecting text and moving what's been drawn.
         SetAnnotateTool(Viewer.Tool == tool ? AnnotationTool.None : tool);
     }
 
-    private void OnAnnotateUndo(object sender, RoutedEventArgs e) => Viewer.Undo();
-    private void OnAnnotateRedo(object sender, RoutedEventArgs e) => Viewer.Redo();
+    internal void HandleAnnotateUndo(object sender, RoutedEventArgs e) => Viewer.Undo();
+    internal void HandleAnnotateRedo(object sender, RoutedEventArgs e) => Viewer.Redo();
 
     private void UpdateAnnotateBar()
     {
         var tool = Viewer.Tool;
         // The bar shows the style of the text box being typed or the selected drawing, and what's picked on it changes that.
+        // Kept up to date while the bar isn't made yet, as it opens with that style.
         if (Viewer.TypingStyle is not null)
             _styledTool = AnnotationTool.Text;
         else if (Viewer.SelectedDrawing is { } drawing)
             _styledTool = drawing.FreeText is not null ? AnnotationTool.Text : drawing.Ink is { Opacity: < 255 } ? AnnotationTool.Highlighter : AnnotationTool.Pen;
         else if (tool is not (AnnotationTool.None or AnnotationTool.Eraser)) _styledTool = tool;
-        PenTool.IsChecked = tool == AnnotationTool.Pen;
-        HighlighterTool.IsChecked = tool == AnnotationTool.Highlighter;
-        EraserTool.IsChecked = tool == AnnotationTool.Eraser;
-        TextTool.IsChecked = tool == AnnotationTool.Text;
+        if (_annotateBar is not { } bar) return;
+        bar.Pen.IsChecked = tool == AnnotationTool.Pen;
+        bar.Highlighter.IsChecked = tool == AnnotationTool.Highlighter;
+        bar.Eraser.IsChecked = tool == AnnotationTool.Eraser;
+        bar.Text.IsChecked = tool == AnnotationTool.Text;
 
         bool styled = tool != AnnotationTool.Eraser;
         var visibility = styled ? Visibility.Visible : Visibility.Collapsed;
-        AnnotateStyleSeparator.Visibility = AnnotateColors.Visibility = AnnotateSize.Visibility = visibility;
+        bar.StyleSeparator.Visibility = bar.Colors.Visibility = bar.SizeButton.Visibility = visibility;
         if (!styled) return;
 
         var (rgb, size) = StyleOf(_styledTool);
@@ -124,16 +139,16 @@ public sealed partial class MainWindow
             rgb = ToRgb(selected.Color);
             size = selected.FreeText?.FontSize ?? selected.Ink?.Width ?? size;
         }
-        if (_swatchesTool != _styledTool) BuildColors();
+        if (_swatchesTool != _styledTool) BuildColors(bar);
         _swatchesTool = _styledTool;
-        foreach (var swatch in AnnotateColors.Children.OfType<ToggleButton>()) swatch.IsChecked = (int)swatch.Tag == rgb;
-        AnnotateSize.Content = Strings.Format("PointSize", size);
-        BuildSizes(size);
+        foreach (var swatch in bar.Colors.Children.OfType<ToggleButton>()) swatch.IsChecked = (int)swatch.Tag == rgb;
+        bar.SizeButton.Content = Strings.Format("PointSize", size);
+        BuildSizes(bar, size);
     }
 
-    private void BuildColors()
+    private void BuildColors(AnnotateBarView bar)
     {
-        AnnotateColors.Children.Clear();
+        bar.Colors.Children.Clear();
         foreach (var (name, rgb) in _styledTool == AnnotationTool.Highlighter ? HighlighterColors : InkColors)
         {
             var swatch = new ToggleButton
@@ -155,13 +170,13 @@ public sealed partial class MainWindow
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(swatch, label);
             ToolTipService.SetToolTip(swatch, label);
             swatch.Click += (_, _) => PickColor(rgb);
-            AnnotateColors.Children.Add(swatch);
+            bar.Colors.Children.Add(swatch);
         }
     }
 
-    private void BuildSizes(double current)
+    private void BuildSizes(AnnotateBarView bar, double current)
     {
-        AnnotateSizeMenu.Items.Clear();
+        bar.SizeMenu.Items.Clear();
         foreach (double size in _styledTool switch
         {
             AnnotationTool.Text => TextSizes,
@@ -171,7 +186,7 @@ public sealed partial class MainWindow
         {
             var item = new RadioMenuFlyoutItem { Text = Strings.Format("PointSize", size), GroupName = "annotate-size", IsChecked = size == current };
             item.Click += (_, _) => PickSize(size);
-            AnnotateSizeMenu.Items.Add(item);
+            bar.SizeMenu.Items.Add(item);
         }
     }
 
