@@ -1635,7 +1635,6 @@ public sealed partial class DocumentView : UserControl
         // Tiles just past the view are drawn too, so scrolling a little shows them sharp from the start.
         double margin = Math.Min(PageView.TileSize / pixelScale, 128 / Math.Max(0.01, zoom));
         var ahead = new Rect(visible.X - margin, visible.Y - margin, visible.Width + 2 * margin, visible.Height + 2 * margin);
-        int firstInView = int.MaxValue, lastInView = -1;
         foreach (var index in _wantedScratch)
         {
             if (!_views.TryGetValue(index, out var view))
@@ -1675,11 +1674,6 @@ public sealed partial class DocumentView : UserControl
             var rect = _pageRects[index];
             var inter = RectHelper.Intersect(rect, visible);
             bool isVisible = !inter.IsEmpty && inter.Width > 0 && inter.Height > 0;
-            if (isVisible)
-            {
-                firstInView = Math.Min(firstInView, index);
-                lastInView = Math.Max(lastInView, index);
-            }
             var local = isVisible ? new Rect(inter.X - rect.X, inter.Y - rect.Y, inter.Width, inter.Height) : Rect.Empty;
             var near = RectHelper.Intersect(rect, ahead);
             var localAhead = !near.IsEmpty && near.Width > 0 && near.Height > 0 ? new Rect(near.X - rect.X, near.Y - rect.Y, near.Width, near.Height) : Rect.Empty;
@@ -1689,8 +1683,6 @@ public sealed partial class DocumentView : UserControl
             // A page drawn while off screen queued its text behind the pages around it; now it's in view, that can't wait.
             if (isVisible && !_texts.ContainsKey(index) && HasBitmap(view)) EnsureText(index);
         }
-        // So the pages in view stay parsed through a pause (PdfDocument.TrimPageCache).
-        _document.SetPagesInView(firstInView, lastInView);
         // Mid zoom the scroller isn't where the pages were rendered for; they're snapped once it gets there.
         if (allowRescale && _wheelTarget is null && _zoomingView is null) SnapPages();
         if (_jumpDepth > 0) return;

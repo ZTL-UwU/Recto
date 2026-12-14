@@ -56,8 +56,8 @@ internal static class PdfWorker
     private static readonly object Gate = new();
     private static readonly List<Action> IdleCallbacks = [];
     // A heavy page holds tens of MB once parsed. Background work no longer pushes pages out of the cache, so this is
-    // what lets them go: dropping all but the pages in use after a pause keeps memory below what eviction did, and a
-    // page is parsed again no more often than when the sidebar's thumbnails evicted it.
+    // what lets them go: dropping them after a pause keeps memory below what eviction did, and a page is parsed again
+    // no more often than when the sidebar's thumbnails evicted it.
     private const int IdleTrimMs = 1000;
     private static long _sequence;
     private static int _minPriority = int.MaxValue;
