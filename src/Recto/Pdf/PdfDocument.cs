@@ -188,9 +188,10 @@ public sealed unsafe partial class PdfDocument : IDisposable
     /// </summary>
     public Task EnsurePageLabelsAsync(CancellationToken token = default)
     {
-        if (_labelsLoaded) return Task.CompletedTask;
+        if (_labelsLoaded) return token.IsCancellationRequested ? Task.FromCanceled(token) : Task.CompletedTask;
         Task task;
         lock (_labelsGate) task = _labelsTask ??= LoadPageLabelsAsync();
+        if (token.IsCancellationRequested) return Task.FromCanceled(token);
         return token.CanBeCanceled ? task.WaitAsync(token) : task;
     }
 

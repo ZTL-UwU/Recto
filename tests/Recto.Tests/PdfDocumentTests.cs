@@ -63,6 +63,11 @@ public sealed class PdfDocumentTests : IDisposable
         await document.EnsurePageLabelsAsync();
         Assert.Equal([.. Enumerable.Range(10, 600).Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture))],
             [.. Enumerable.Range(0, 600).Select(document.GetPageLabel)]);
+        using (var cts = new CancellationTokenSource())
+        {
+            cts.Cancel();
+            Assert.True(document.EnsurePageLabelsAsync(cts.Token).IsCanceled);
+        }
     }
 
     [Fact]
