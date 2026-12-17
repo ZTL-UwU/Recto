@@ -479,7 +479,6 @@ public sealed partial class MainWindow : Window
         if (previous is not null) ReleaseDocument(previous);
 
         UpdateZoomText();
-        UpdatePageCounter();
         // Watched from the start, so a write in the moment before the first page shows still reloads it.
         WatchFile(document);
         // The sidebar and the recent-list flush wait until the first page shows.
@@ -540,7 +539,6 @@ public sealed partial class MainWindow : Window
         }
         if (fill.Document != _document) return;
         Viewer.RefreshPageLabels();
-        UpdatePageCounter();
         BuildThumbnails();
         LoadOutline();
         LoadAttachments();
@@ -592,7 +590,6 @@ public sealed partial class MainWindow : Window
         if (_fullscreen) SetFullscreen(false);
         PersistPosition();
         CloseGoToPage(refocusViewer: false);
-        _lastPageCounterText = "";
         CancelSearch(clearText: true);
         _annotationScanCts?.Cancel();
         _watcher?.Dispose();
@@ -1082,7 +1079,6 @@ public sealed partial class MainWindow : Window
     {
         bool showingDocument = _document is not null && !_settingsOpen;
         var visibility = showingDocument ? Visibility.Visible : Visibility.Collapsed;
-        PageCounterHost.Visibility = visibility;
         ZoomButton.Visibility = visibility;
         AnnotateToggle.Visibility = visibility;
         if (!showingDocument)
@@ -1123,7 +1119,6 @@ public sealed partial class MainWindow : Window
     private void OnCurrentPageChanged()
     {
         if (_document is null) return;
-        UpdatePageCounter();
         ThrottledSyncThumbnailSelection();
     }
 
@@ -2440,7 +2435,6 @@ public sealed partial class MainWindow : Window
     private void SetFullscreen(bool value)
     {
         if (_fullscreen == value) return;
-        CloseGoToPage(refocusViewer: false);
         _fullscreen = value;
         _chrome.SetHidden(value);
         AppWindow.SetPresenter(value ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);

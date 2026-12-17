@@ -19,9 +19,6 @@
   </resheader>
 
   <!-- MainWindow.xaml -->
-  <data name="PageCounterButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>Aller à la page (Ctrl+L)</value>
-  </data>
   <data name="ZoomButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>Zoom</value>
   </data>
@@ -557,18 +554,6 @@
   <!-- Main window -->
   <data name="EditedSubtitle" xml:space="preserve">
     <value>Modifié</value>
-  </data>
-  <data name="PageCounter" xml:space="preserve">
-    <value>{0} / {1}</value>
-  </data>
-  <data name="PageCounterLabeled" xml:space="preserve">
-    <value>{0} ({1} / {2})</value>
-  </data>
-  <data name="PageCounterName" xml:space="preserve">
-    <value>Aller à la page, {0} sur {1}</value>
-  </data>
-  <data name="PageCounterLabeledName" xml:space="preserve">
-    <value>Aller à la page, page {0}, {1} sur {2}</value>
   </data>
   <data name="PageTotal" xml:space="preserve">
     <value>/ {0}</value>

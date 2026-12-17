@@ -20,9 +20,6 @@
   </resheader>
 
   <!-- MainWindow.xaml -->
-  <data name="PageCounterButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>转到页面（Ctrl+L）</value>
-  </data>
   <data name="ZoomButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>缩放</value>
   </data>
@@ -558,18 +555,6 @@
   <!-- Main window -->
   <data name="EditedSubtitle" xml:space="preserve">
     <value>已编辑</value>
-  </data>
-  <data name="PageCounter" xml:space="preserve">
-    <value>{0} / {1}</value>
-  </data>
-  <data name="PageCounterLabeled" xml:space="preserve">
-    <value>{0}（{1} / {2}）</value>
-  </data>
-  <data name="PageCounterName" xml:space="preserve">
-    <value>转到页面，第 {0} 页，共 {1} 页</value>
-  </data>
-  <data name="PageCounterLabeledName" xml:space="preserve">
-    <value>转到页面，第 {0} 页（{1}/{2}）</value>
   </data>
   <data name="PageTotal" xml:space="preserve">
     <value>/ {0}</value>
