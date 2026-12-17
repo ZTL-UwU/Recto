@@ -214,18 +214,16 @@ public sealed partial class MainWindow
             return;
         }
         var document = _document;
-        if (!document.ArePageLabelsLoaded)
+        // Labels can still be loading in the background; done already, this completes synchronously.
+        try
         {
-            try
-            {
-                await document.EnsurePageLabelsAsync();
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
-            if (!_pageEditorOpen || _document != document || _pageBox.Text.Trim() != text) return;
+            await document.EnsurePageLabelsAsync();
         }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+        if (!_pageEditorOpen || _document != document || _pageBox.Text.Trim() != text) return;
         if (document.FindPage(text) is { } page)
         {
             CloseGoToPage(refocusViewer: true);
