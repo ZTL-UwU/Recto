@@ -71,6 +71,71 @@ public sealed class PdfDocumentTests : IDisposable
     }
 
     [Fact]
+    public async Task FindPage_ResolvesPhysicalNumbers_AndRejectsInvalidInput()
+    {
+        string path = _temp.Write("plain.pdf", TestPdf.Create(pages: 5));
+        using var document = await PdfDocument.OpenAsync(path);
+        await document.EnsurePageLabelsAsync();
+        Assert.True(document.ArePageLabelsLoaded);
+
+        Assert.Equal(0, document.FindPage("1"));
+        Assert.Equal(2, document.FindPage(" 3 "));
+        Assert.Equal(4, document.FindPage("5"));
+        Assert.Equal(1, document.FindPage("#2"));
+
+        Assert.Null(document.FindPage(null));
+        Assert.Null(document.FindPage(""));
+        Assert.Null(document.FindPage("   "));
+        Assert.Null(document.FindPage("0"));
+        Assert.Null(document.FindPage("-1"));
+        Assert.Null(document.FindPage("+1"));
+        Assert.Null(document.FindPage("6"));
+        Assert.Null(document.FindPage("#0"));
+        Assert.Null(document.FindPage("#6"));
+        Assert.Null(document.FindPage("1-3"));
+        Assert.Null(document.FindPage("abc"));
+    }
+
+    [Fact]
+    public async Task FindPage_PrefersPageLabels_ThenFallsBackToPhysicalNumbers()
+    {
+        // Pages: 0="i", 1="ii", 2="iii", 3="1", 4="2", 5="A-A", 6="A-B"
+        string path = _temp.Write("labeled.pdf", TestPdf.Create(pages: 7,
+            catalog: "/PageLabels << /Nums [0 << /S /r >> 3 << /S /D >> 5 << /S /A /P (A-) >>] >>"));
+        using var document = await PdfDocument.OpenAsync(path);
+        await document.EnsurePageLabelsAsync();
+
+        Assert.Equal(0, document.FindPage("i"));
+        Assert.Equal(2, document.FindPage("iii"));
+        Assert.Equal(2, document.FindPage("III"));
+        Assert.Equal(3, document.FindPage("1"));
+        Assert.Equal(4, document.FindPage("2"));
+        Assert.Equal(5, document.FindPage("A-A"));
+        Assert.Equal(6, document.FindPage("a-b"));
+        // Leading '#' addresses physical 1-based pages even when a later page is labeled "1".
+        Assert.Equal(0, document.FindPage("#1"));
+        Assert.Equal(3, document.FindPage("#4"));
+        // Numbers with no matching label fall back to physical pages.
+        Assert.Equal(6, document.FindPage("7"));
+
+        Assert.Null(document.FindPage("iv"));
+        Assert.Null(document.FindPage("8"));
+    }
+
+    [Fact]
+    public async Task FindPage_PrefersExactCaseLabelOverCaseInsensitiveMatch()
+    {
+        // Pages: 0="i", 1="I"
+        string path = _temp.Write("case.pdf", TestPdf.Create(pages: 2,
+            catalog: "/PageLabels << /Nums [0 << /S /r >> 1 << /S /R >>] >>"));
+        using var document = await PdfDocument.OpenAsync(path);
+        await document.EnsurePageLabelsAsync();
+
+        Assert.Equal(0, document.FindPage("i"));
+        Assert.Equal(1, document.FindPage("I"));
+    }
+
+    [Fact]
     public async Task GetAllAnnotations_SkipsPagesThatCantBeLoaded()
     {
         string path = _temp.Write("doc.pdf", TestPdf.Create());

@@ -439,6 +439,7 @@ public sealed partial class MainWindow : Window
     {
         var previous = _document;
         PersistPosition();
+        CloseGoToPage(refocusViewer: false);
         CancelSearch(clearText: !reloading);
         _annotationScanCts?.Cancel();
         // Its Save as… button is for an attachment of the document being replaced.
@@ -478,6 +479,7 @@ public sealed partial class MainWindow : Window
         if (previous is not null) ReleaseDocument(previous);
 
         UpdateZoomText();
+        UpdatePageCounter();
         // Watched from the start, so a write in the moment before the first page shows still reloads it.
         WatchFile(document);
         // The sidebar and the recent-list flush wait until the first page shows.
@@ -538,6 +540,7 @@ public sealed partial class MainWindow : Window
         }
         if (fill.Document != _document) return;
         Viewer.RefreshPageLabels();
+        UpdatePageCounter();
         BuildThumbnails();
         LoadOutline();
         LoadAttachments();
@@ -588,6 +591,8 @@ public sealed partial class MainWindow : Window
         if (_presenting) SetPresenting(false);
         if (_fullscreen) SetFullscreen(false);
         PersistPosition();
+        CloseGoToPage(refocusViewer: false);
+        _lastPageCounterText = "";
         CancelSearch(clearText: true);
         _annotationScanCts?.Cancel();
         _watcher?.Dispose();
@@ -1077,9 +1082,14 @@ public sealed partial class MainWindow : Window
     {
         bool showingDocument = _document is not null && !_settingsOpen;
         var visibility = showingDocument ? Visibility.Visible : Visibility.Collapsed;
+        PageCounterHost.Visibility = visibility;
         ZoomButton.Visibility = visibility;
         AnnotateToggle.Visibility = visibility;
-        if (!showingDocument) SetAnnotateOpen(false);
+        if (!showingDocument)
+        {
+            CloseGoToPage(refocusViewer: false);
+            SetAnnotateOpen(false);
+        }
         AppTitleBar.IsPaneToggleButtonVisible = showingDocument && !IsSearchOpen;
         AppTitleBar.IsBackButtonVisible = _settingsOpen || showingDocument && IsSearchOpen;
     }
@@ -1113,6 +1123,7 @@ public sealed partial class MainWindow : Window
     private void OnCurrentPageChanged()
     {
         if (_document is null) return;
+        UpdatePageCounter();
         ThrottledSyncThumbnailSelection();
     }
 
@@ -2429,6 +2440,7 @@ public sealed partial class MainWindow : Window
     private void SetFullscreen(bool value)
     {
         if (_fullscreen == value) return;
+        CloseGoToPage(refocusViewer: false);
         _fullscreen = value;
         _chrome.SetHidden(value);
         AppWindow.SetPresenter(value ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
@@ -2606,6 +2618,7 @@ public sealed partial class MainWindow : Window
         Add(VirtualKey.P, Ctrl, () => HandlePrint(this, new RoutedEventArgs()), true);
         Add(VirtualKey.P, Ctrl | Shift, () => _ = PrintWithSystemDialogAsync(), true);
         Add(VirtualKey.F, Ctrl, FocusSearch, true);
+        Add(VirtualKey.L, Ctrl, FocusGoToPage, true);
         Add(VirtualKey.F3, None, () => MoveSearch(+1), true);
         Add(VirtualKey.F3, Shift, () => MoveSearch(-1), true);
         Add(VirtualKey.G, Ctrl, () => MoveSearch(+1), true);
