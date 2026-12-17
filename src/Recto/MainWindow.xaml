@@ -60,27 +60,6 @@
                     Orientation="Horizontal"
                     Spacing="4">
 
-                    <!--  Go-to-page input is created lazily on first click or Ctrl+L (see MainWindow.PageNav)  -->
-                    <Grid
-                        x:Name="PageCounterHost"
-                        VerticalAlignment="Center"
-                        Visibility="Collapsed">
-                        <Button
-                            x:Name="PageCounterButton"
-                            x:Uid="PageCounterButton"
-                            Height="28"
-                            Padding="8,2,8,3"
-                            VerticalAlignment="Center"
-                            Click="OnPageCounterClick"
-                            Style="{StaticResource SubtleButtonStyle}">
-                            <TextBlock
-                                x:Name="PageCounterText"
-                                MaxWidth="160"
-                                TextTrimming="CharacterEllipsis"
-                                Typography.NumeralAlignment="Tabular" />
-                        </Button>
-                    </Grid>
-
                     <DropDownButton
                         x:Name="ZoomButton"
                         x:Uid="ZoomButton"
