@@ -130,6 +130,7 @@ public sealed partial class DocumentView
     {
         (_toolColor, _toolSize) = (color, size);
         if (tool == Tool) return;
+        if (tool != AnnotationTool.None) _ = CommitFormEditAsync();
         CancelGestures();
         _lastInk = null;
         Tool = tool;

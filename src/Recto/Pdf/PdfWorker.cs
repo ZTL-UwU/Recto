@@ -23,6 +23,7 @@ internal static class PdfWorker
 {
     private abstract class WorkItem
     {
+        public bool PostponeTrim { get; init; }
         public abstract void Execute();
     }
 
@@ -67,9 +68,9 @@ internal static class PdfWorker
         new Thread(Loop) { IsBackground = true, Name = "PDFium" }.Start();
     }
 
-    public static Task<T> Run<T>(Func<T> func, WorkPriority priority = WorkPriority.Normal, CancellationToken token = default)
+    public static Task<T> Run<T>(Func<T> func, WorkPriority priority = WorkPriority.Normal, CancellationToken token = default, bool postponeTrim = true)
     {
-        var item = new WorkItem<T>(func, token);
+        var item = new WorkItem<T>(func, token) { PostponeTrim = postponeTrim };
         if (token.IsCancellationRequested)
         {
             item.Completion.TrySetCanceled(token);
@@ -84,8 +85,8 @@ internal static class PdfWorker
         return item.Completion.Task;
     }
 
-    public static Task Run(Action action, WorkPriority priority = WorkPriority.Normal, CancellationToken token = default)
-        => Run(() => { action(); return true; }, priority, token);
+    public static Task Run(Action action, WorkPriority priority = WorkPriority.Normal, CancellationToken token = default, bool postponeTrim = true)
+        => Run(() => { action(); return true; }, priority, token, postponeTrim);
 
     /// <summary>Whether work more urgent than <paramref name="priority"/> is waiting, so a background batch can yield to it.</summary>
     public static bool HasHigherPriorityWork(WorkPriority priority) => Volatile.Read(ref _minPriority) < (int)priority;
@@ -101,18 +102,21 @@ internal static class PdfWorker
         var config = new FPDF_LIBRARY_CONFIG { Version = 2 };
         Native.FPDF_InitLibraryWithConfig(&config);
 
-        bool needsIdleTrim = false;
+        // A blinking form caret keeps waking the worker. Its ticks and redraws need
+        // only the focused page, so they leave the deadline for other pages alone.
+        long trimAt = 0;
         while (true)
         {
             WorkItem? item = null;
             bool runIdle = false;
             lock (Gate)
             {
-                if (Queue.Count == 0 && needsIdleTrim)
+                if (Queue.Count == 0 && trimAt != 0)
                 {
-                    if (!Monitor.Wait(Gate, IdleTrimMs) && Queue.Count == 0)
+                    int wait = (int)Math.Max(0, trimAt - Environment.TickCount64);
+                    if (wait == 0 || !Monitor.Wait(Gate, wait) && Queue.Count == 0)
                     {
-                        needsIdleTrim = false;
+                        trimAt = 0;
                         runIdle = true;
                     }
                 }
@@ -126,7 +130,7 @@ internal static class PdfWorker
             if (item is not null)
             {
                 item.Execute();
-                needsIdleTrim = true;
+                if (item.PostponeTrim) trimAt = Environment.TickCount64 + IdleTrimMs;
             }
             else if (runIdle)
             {

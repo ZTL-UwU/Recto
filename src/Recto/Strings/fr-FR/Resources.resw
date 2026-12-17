@@ -555,8 +555,14 @@
   <data name="EditedSubtitle" xml:space="preserve">
     <value>Modifié</value>
   </data>
-  <data name="AnnotationsChangeFailedTitle" xml:space="preserve">
-    <value>Impossible de modifier les annotations</value>
+  <data name="FormField" xml:space="preserve">
+    <value>Champ de formulaire</value>
+  </data>
+  <data name="FormEditFailed" xml:space="preserve">
+    <value>Le champ du formulaire n’a pas pu être modifié.</value>
+  </data>
+  <data name="EditFailedTitle" xml:space="preserve">
+    <value>Impossible d’effectuer les modifications</value>
   </data>
   <data name="FileNotFoundTitle" xml:space="preserve">
     <value>Fichier introuvable</value>
@@ -574,7 +580,7 @@
     <value>Un problème est survenu</value>
   </data>
   <data name="UnexpectedErrorMessage" xml:space="preserve">
-    <value>Recto a rencontré un problème inattendu. Si quelque chose ne fonctionne plus, enregistrez vos annotations et redémarrez Recto. Les détails se trouvent dans {0}.</value>
+    <value>Recto a rencontré un problème inattendu. Si quelque chose ne fonctionne plus, enregistrez vos modifications et redémarrez Recto. Les détails se trouvent dans {0}.</value>
   </data>
   <data name="ReloadFailedTitle" xml:space="preserve">
     <value>Impossible de recharger le document</value>
@@ -586,13 +592,13 @@
     <value>Le document a été modifié sur le disque</value>
   </data>
   <data name="ChangedOnDiskMessage" xml:space="preserve">
-    <value>Le recharger supprimera vos annotations non enregistrées.</value>
+    <value>Le recharger supprimera vos modifications non enregistrées.</value>
   </data>
   <data name="SaveChangesTitle" xml:space="preserve">
     <value>Enregistrer les modifications dans une copie ?</value>
   </data>
   <data name="SaveChangesMessage" xml:space="preserve">
-    <value>« {0} » contient des annotations non enregistrées. Si vous n’enregistrez pas de copie, elles seront perdues.</value>
+    <value>« {0} » contient des modifications non enregistrées. Si vous n’enregistrez pas de copie, elles seront perdues.</value>
   </data>
   <data name="SaveCopyButton" xml:space="preserve">
     <value>Enregistrer une copie</value>
@@ -636,8 +642,8 @@
   <data name="SaveDocumentChanged" xml:space="preserve">
     <value>Le document a changé pendant que vous choisissiez où l’enregistrer. Rien n’a été enregistré.</value>
   </data>
-  <data name="AnnotatedFileName" xml:space="preserve">
-    <value>{0} (annoté)</value>
+  <data name="EditedFileName" xml:space="preserve">
+    <value>{0} (modifié)</value>
   </data>
   <data name="CopyFileName" xml:space="preserve">
     <value>{0} (copie)</value>
