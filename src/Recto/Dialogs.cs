@@ -217,6 +217,7 @@ internal static class Dialogs
                 ("Shift+Space / Space", Strings.Get("ShortcutScreen")),
                 ("Left / Right", Strings.Get("ShortcutPage")),
                 ("Home / End", Strings.Get("ShortcutEnds")),
+                ("Alt+Left / Alt+Right", Strings.Get("ShortcutBackForward")),
                 ("Ctrl+B / F9", Strings.Get("ShortcutSidebar")),
             ]),
             (Strings.Get("ShortcutsSearch"), [

@@ -85,6 +85,15 @@ public sealed partial class DocumentView : UserControl
     /// <summary>While the scroller zooms by a gesture, the content in view, which its offsets can't tell.</summary>
     private Rect? _zoomingView;
     private SearchHit? _currentHit;
+    /// <summary>
+    /// A place in the document: the top left of the view, from the top left of page <see cref="Page"/> (laid out at
+    /// 100% and turned by <see cref="Rotation"/>), so it stays put however the view is zoomed or the pages are laid out.
+    /// </summary>
+    private readonly record struct ViewPlace(int Page, Point Offset, int Rotation);
+    /// <summary>Where deliberate jumps (links, the outline, search hits) came from, for Back and Forward.</summary>
+    private readonly NavigationHistory<ViewPlace> _history = new();
+    /// <summary>Where the last jump to a search hit went: the next one from there is part of the same jump.</summary>
+    private ViewPlace? _searchLanding;
     /// <summary>The content in view when pages were last realized, to tell a scroll from a jump.</summary>
     private Rect _lastVisible = Rect.Empty;
     /// <summary>Realizes the pages around the view once it has stopped jumping.</summary>
@@ -305,7 +314,8 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Changes whenever an open note's or text box's text does or a drawing edit starts, to tell whether anything was done since it was last read.</summary>
     public int DraftVersion { get; private set; }
 
-    public void SetDocument(PdfDocument? document, RecentDocument? restore = null)
+    /// <param name="keepHistory">Back and Forward still go where they did: the same document was reloaded.</param>
+    public void SetDocument(PdfDocument? document, RecentDocument? restore = null, bool keepHistory = false)
     {
         StopMiddleScroll();
         StopAutoScroll();
@@ -328,6 +338,8 @@ public sealed partial class DocumentView : UserControl
         _presentationTarget = null;
         _searchHits.Clear();
         _currentHit = null;
+        if (!keepHistory) _history.Clear();
+        _searchLanding = null;
         ClearSelection();
         _document = document;
         _awaitingFirstPage = document is not null;
@@ -619,8 +631,16 @@ public sealed partial class DocumentView : UserControl
             _host.VerticalAlignment == VerticalAlignment.Center ? Math.Max(0, (_scroller.ViewportHeight - h * zoom) / 2) : 0);
     }
 
+    /// <summary>Turns to page <paramref name="index"/> as a jump Back returns from.</summary>
+    public void JumpToPage(int index)
+    {
+        var from = CurrentPlace();
+        GoToPage(index);
+        RecordJump(from);
+    }
+
     /// <summary>Turns to page <paramref name="index"/>, holding the pages in view on screen until the ones it turns to show.</summary>
-    public void GoToPage(int index, Point? location = null)
+    private void GoToPage(int index, Point? location = null)
     {
         _presentationTarget = null;
         BeginJump();
@@ -638,17 +658,7 @@ public sealed partial class DocumentView : UserControl
     {
         if (_document is null) return;
         index = Math.Clamp(index, 0, _document.PageCount - 1);
-        if (!_continuous || _presentation)
-        {
-            int row = RowIndexOf(index);
-            if (row != _currentRow || _pageRects[index].IsEmpty)
-            {
-                _currentRow = row;
-                Relayout();
-                UpdateLayout();
-                if (_zoomMode != ZoomMode.Custom) ApplyZoomMode();
-            }
-        }
+        LayOutRowOf(index);
         var rect = _pageRects[index];
         if (rect.IsEmpty) return;
         double z = Zoom;
@@ -668,6 +678,90 @@ public sealed partial class DocumentView : UserControl
         }
         ScrollTo(h, Math.Max(0, v), null, true);
         SetCurrentPage(index);
+    }
+
+    /// <summary>Shows the row page <paramref name="index"/> is in, when pages are shown a row at a time.</summary>
+    private void LayOutRowOf(int index)
+    {
+        if (_continuous && !_presentation) return;
+        int row = RowIndexOf(index);
+        if (row == _currentRow && !_pageRects[index].IsEmpty) return;
+        _currentRow = row;
+        Relayout();
+        UpdateLayout();
+        if (_zoomMode != ZoomMode.Custom) ApplyZoomMode();
+    }
+
+    // ---------------------------------------------------------------- back and forward
+
+    /// <summary>Goes back to where the last jump came from.</summary>
+    public void GoBack()
+    {
+        if (CurrentPlace() is { } here && _history.TryGoBack(here, out var place)) ShowPlace(place);
+    }
+
+    /// <summary>Goes forward again to where <see cref="GoBack"/> left.</summary>
+    public void GoForward()
+    {
+        if (CurrentPlace() is { } here && _history.TryGoForward(here, out var place)) ShowPlace(place);
+    }
+
+    /// <summary>Where the view is, or will be once a scroll made lands; null without a page to tell it from.</summary>
+    private ViewPlace? CurrentPlace()
+    {
+        if (_document is null || _currentPage >= _pageRects.Length) return null;
+        var rect = _pageRects[_currentPage];
+        if (rect.IsEmpty) return null;
+        var view = VisibleContentRect();
+        return new ViewPlace(_currentPage, new Point(view.X - rect.X, view.Y - rect.Y), _rotation);
+    }
+
+    /// <summary>Where <paramref name="place"/> is in the content as laid out now, or null if its page isn't, or is turned another way.</summary>
+    private Point? ContentPoint(ViewPlace place)
+    {
+        if (place.Rotation != _rotation || place.Page >= _pageRects.Length) return null;
+        var rect = _pageRects[place.Page];
+        return rect.IsEmpty ? null : new Point(rect.X + place.Offset.X, rect.Y + place.Offset.Y);
+    }
+
+    /// <summary>Whether two places show the same view. Far into a long document, the scroller's offsets are only so precise.</summary>
+    private bool SamePlace(ViewPlace a, ViewPlace b) =>
+        ContentPoint(a) is { } p && ContentPoint(b) is { } q && Math.Abs(p.X - q.X) < 2 && Math.Abs(p.Y - q.Y) < 2;
+
+    /// <summary>
+    /// Records a jump from <paramref name="from"/> for Back, if the view left it. Stepping on through search hits,
+    /// without moving the view meanwhile, is all one jump, from where the first hit was jumped to from.
+    /// </summary>
+    private void RecordJump(ViewPlace? from, bool toSearchHit = false)
+    {
+        if (from is not { } place || CurrentPlace() is not { } to || SamePlace(place, to)) return;
+        if (!(toSearchHit && _searchLanding is { } landing && SamePlace(place, landing))) _history.Record(place);
+        _searchLanding = toSearchHit ? to : null;
+    }
+
+    private void ShowPlace(ViewPlace place)
+    {
+        if (_document is null || place.Page >= _document.PageCount) return;
+        _presentationTarget = null;
+        _searchLanding = null;
+        BeginJump();
+        try
+        {
+            LayOutRowOf(place.Page);
+            if (ContentPoint(place) is not { } p)
+            {
+                // The pages were turned since: their top is the nearest place there is.
+                ShowPage(place.Page);
+                return;
+            }
+            double z = Zoom;
+            ScrollTo(Math.Max(0, p.X * z), Math.Max(0, p.Y * z), null, true);
+            SetCurrentPage(place.Page);
+        }
+        finally
+        {
+            EndJump();
+        }
     }
 
     // ---------------------------------------------------------------- holding pages across jumps
@@ -904,9 +998,12 @@ public sealed partial class DocumentView : UserControl
             if (destination.Uri is { } uri) await LaunchUriAsync(uri);
             return;
         }
+        // Where the link was followed from, even if the view moves while its target is found.
+        var from = CurrentPlace();
         if (destination.UserY is null && destination.UserX is null)
         {
             GoToPage(destination.PageIndex);
+            RecordJump(from);
             return;
         }
         var document = _document;
@@ -923,6 +1020,7 @@ public sealed partial class DocumentView : UserControl
             GoToPage(destination.PageIndex, new Point(
                 destination.UserX is null ? 0 : Math.Clamp(p.X, 0, size.Width),
                 destination.UserY is null ? 0 : Math.Clamp(p.Y, 0, size.Height)));
+            RecordJump(from);
         }
         // Closed meanwhile, or the target page couldn't be loaded.
         catch (Exception ex) when (ex is ObjectDisposedException or InvalidDataException)
@@ -1150,10 +1248,12 @@ public sealed partial class DocumentView : UserControl
         var previous = _currentHit;
         _currentHit = hit;
         if (previous is not null && previous.PageIndex != hit.PageIndex) UpdateOverlay(previous.PageIndex, Overlays.CurrentHit);
+        var from = CurrentPlace();
         var text = await GetTextAsync(hit.PageIndex);
         if (text is null || _currentHit != hit) return;
         var bounds = Union(text.Layout.SourceRangeRects(hit.CharIndex, hit.CharIndex + hit.Length));
         EnsurePageVisible(hit.PageIndex, bounds);
+        RecordJump(from, toSearchHit: true);
         UpdateOverlay(hit.PageIndex, Overlays.CurrentHit);
     }
 
@@ -2969,7 +3069,7 @@ public sealed partial class DocumentView : UserControl
             case VirtualKey.PageDown when plain && pageKeysTurn:
             case VirtualKey.Space when plain && !shift && pageKeysTurn:
             case VirtualKey.Enter when plain && paged:
-            case VirtualKey.Right or VirtualKey.Down when _presentation:
+            case VirtualKey.Right or VirtualKey.Down when _presentation && !alt:
             case VirtualKey.Right when plain && fitsWidth:
                 NextPage();
                 e.Handled = true;
@@ -2977,7 +3077,7 @@ public sealed partial class DocumentView : UserControl
             case VirtualKey.PageUp when plain && pageKeysTurn:
             case VirtualKey.Space when plain && shift && pageKeysTurn:
             case VirtualKey.Back when plain && paged:
-            case VirtualKey.Left or VirtualKey.Up when _presentation:
+            case VirtualKey.Left or VirtualKey.Up when _presentation && !alt:
             case VirtualKey.Left when plain && fitsWidth:
                 PreviousPage();
                 e.Handled = true;
@@ -3283,8 +3383,10 @@ public sealed partial class DocumentView : UserControl
 
     public async void RevealAnnotation(PdfAnnotation annotation)
     {
+        var from = CurrentPlace();
         var text = await GetTextAsync(annotation.PageIndex);
         EnsurePageVisible(annotation.PageIndex, annotation.Bounds);
+        RecordJump(from);
         await Task.Delay(50);
         var current = text?.Annotations.FirstOrDefault(a => a.Index == annotation.Index) ?? annotation;
         var r = _pageRects[annotation.PageIndex];
