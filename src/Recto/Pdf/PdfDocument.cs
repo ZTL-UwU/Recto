@@ -55,7 +55,6 @@ public sealed unsafe partial class PdfDocument : IDisposable
     private int _searchTextPages;
     private long _searchTextChars;
     private volatile bool _labelsLoaded;
-    private volatile bool _hasCustomPageLabels;
     private bool _disposed;
 
     public string FilePath { get; private set; }
@@ -64,7 +63,6 @@ public sealed unsafe partial class PdfDocument : IDisposable
     /// <summary>Page sizes in points, with the page's own /Rotate applied and clamped by <see cref="ClampPageSize"/>.</summary>
     public Size[] PageSizes { get; }
     public string?[] PageLabels { get; }
-    public bool ArePageLabelsLoaded => _labelsLoaded;
     public DocumentInfo Info { get; }
     public bool IsModified { get; private set; }
     /// <summary>Edits made so far, saved or not, so callers can tell whether the document changed since they last looked.</summary>
@@ -93,11 +91,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
         if (PageCount > 0)
         {
             var label = Native.ReadUtf16(handle, 0, &Native.FPDF_GetPageLabel);
-            if (!string.IsNullOrEmpty(label))
-            {
-                PageLabels[0] = label;
-                _hasCustomPageLabels = true;
-            }
+            PageLabels[0] = string.IsNullOrEmpty(label) ? null : label;
         }
         _labelsLoaded = PageCount <= 1;
         Info = ReadInfo();
@@ -215,15 +209,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
         {
             if (i > start && PdfWorker.HasHigherPriorityWork(WorkPriority.Normal)) break;
             var label = Native.ReadUtf16(_handle, i, &Native.FPDF_GetPageLabel);
-            if (!string.IsNullOrEmpty(label))
-            {
-                PageLabels[i] = label;
-                _hasCustomPageLabels = true;
-            }
-            else
-            {
-                PageLabels[i] = null;
-            }
+            PageLabels[i] = string.IsNullOrEmpty(label) ? null : label;
         }
         return i;
     }
@@ -246,19 +232,16 @@ public sealed unsafe partial class PdfDocument : IDisposable
         var query = input.AsSpan().Trim();
         if (query.IsEmpty) return null;
 
-        if (_hasCustomPageLabels)
+        int? insensitiveMatch = null;
+        for (int i = 0; i < PageLabels.Length; i++)
         {
-            int? insensitiveMatch = null;
-            for (int i = 0; i < PageLabels.Length; i++)
-            {
-                if (PageLabels[i] is not { } label) continue;
-                var span = label.AsSpan().Trim();
-                if (span.Equals(query, StringComparison.Ordinal)) return i;
-                if (insensitiveMatch is null && span.Equals(query, StringComparison.OrdinalIgnoreCase))
-                    insensitiveMatch = i;
-            }
-            if (insensitiveMatch is not null) return insensitiveMatch;
+            if (PageLabels[i] is not { } label) continue;
+            var span = label.AsSpan().Trim();
+            if (span.Equals(query, StringComparison.Ordinal)) return i;
+            if (insensitiveMatch is null && span.Equals(query, StringComparison.OrdinalIgnoreCase))
+                insensitiveMatch = i;
         }
+        if (insensitiveMatch is not null) return insensitiveMatch;
 
         var number = query[0] == '#' ? query[1..] : query;
         if (int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out int page)

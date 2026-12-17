@@ -76,7 +76,6 @@ public sealed class PdfDocumentTests : IDisposable
         string path = _temp.Write("plain.pdf", TestPdf.Create(pages: 5));
         using var document = await PdfDocument.OpenAsync(path);
         await document.EnsurePageLabelsAsync();
-        Assert.True(document.ArePageLabelsLoaded);
 
         Assert.Equal(0, document.FindPage("1"));
         Assert.Equal(2, document.FindPage(" 3 "));
