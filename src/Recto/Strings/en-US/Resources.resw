@@ -555,8 +555,14 @@
   <data name="EditedSubtitle" xml:space="preserve">
     <value>Edited</value>
   </data>
-  <data name="AnnotationsChangeFailedTitle" xml:space="preserve">
-    <value>Unable to change annotations</value>
+  <data name="FormField" xml:space="preserve">
+    <value>Form field</value>
+  </data>
+  <data name="FormEditFailed" xml:space="preserve">
+    <value>The form field couldn’t be changed.</value>
+  </data>
+  <data name="EditFailedTitle" xml:space="preserve">
+    <value>Unable to make changes</value>
   </data>
   <data name="FileNotFoundTitle" xml:space="preserve">
     <value>File not found</value>
@@ -574,7 +580,7 @@
     <value>Something went wrong</value>
   </data>
   <data name="UnexpectedErrorMessage" xml:space="preserve">
-    <value>Recto ran into an unexpected problem. If something stops working, save your annotations and restart Recto. Details are in {0}.</value>
+    <value>Recto ran into an unexpected problem. If something stops working, save your changes and restart Recto. Details are in {0}.</value>
   </data>
   <data name="ReloadFailedTitle" xml:space="preserve">
     <value>Unable to reload document</value>
@@ -586,13 +592,13 @@
     <value>The document changed on disk</value>
   </data>
   <data name="ChangedOnDiskMessage" xml:space="preserve">
-    <value>Reloading will discard your unsaved annotations.</value>
+    <value>Reloading will discard your unsaved changes.</value>
   </data>
   <data name="SaveChangesTitle" xml:space="preserve">
     <value>Save changes to a copy?</value>
   </data>
   <data name="SaveChangesMessage" xml:space="preserve">
-    <value>“{0}” has unsaved annotations. If you don’t save a copy, they will be lost.</value>
+    <value>“{0}” has unsaved changes. If you don’t save a copy, they will be lost.</value>
   </data>
   <data name="SaveCopyButton" xml:space="preserve">
     <value>Save a copy</value>
@@ -636,8 +642,8 @@
   <data name="SaveDocumentChanged" xml:space="preserve">
     <value>The document changed while you chose where to save it. Nothing was saved.</value>
   </data>
-  <data name="AnnotatedFileName" xml:space="preserve">
-    <value>{0} (annotated)</value>
+  <data name="EditedFileName" xml:space="preserve">
+    <value>{0} (edited)</value>
   </data>
   <data name="CopyFileName" xml:space="preserve">
     <value>{0} (copy)</value>

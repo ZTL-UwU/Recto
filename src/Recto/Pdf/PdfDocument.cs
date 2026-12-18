@@ -44,9 +44,6 @@ public sealed unsafe partial class PdfDocument : IDisposable
 
     private IntPtr _handle;
     private void* _buffer;
-    /// <summary>Form-fill environment; without it PDFium doesn't draw form fields (widget annotations).</summary>
-    private IntPtr _form;
-    private void* _formInfo;
     private readonly LinkedList<(int Index, IntPtr Page)> _pages = new();
     private readonly Action _trimPageCache;
     private readonly Dictionary<int, PageTransform> _transforms = [];
@@ -96,12 +93,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
         _labelsLoaded = PageCount <= 1;
         Info = ReadInfo();
 
-        if (Native.FPDF_GetFormType(handle) != 0)
-        {
-            _formInfo = NativeMemory.AllocZeroed(Native.FormFillInfoSize);
-            *(int*)_formInfo = 1; // FPDF_FORMFILLINFO.version
-            _form = Native.FPDFDOC_InitFormFillEnvironment(handle, _formInfo);
-        }
+        if (Native.FPDF_GetFormType(handle) != 0) InitializeForms();
         _trimPageCache = TrimPageCache;
         PdfWorker.RegisterIdleTrim(_trimPageCache);
     }
@@ -236,12 +228,14 @@ public sealed unsafe partial class PdfDocument : IDisposable
         }
         IntPtr page = Native.FPDF_LoadPage(_handle, index);
         if (page == IntPtr.Zero) throw new InvalidDataException(Strings.Format("PdfPageLoadFailed", index + 1));
-        if (_form != IntPtr.Zero) Native.FORM_OnAfterLoadPage(page, _form);
         _pages.AddFirst((index, page));
+        if (_form != IntPtr.Zero) Native.FORM_OnAfterLoadPage(page, _form);
         while (_pages.Count > PageCacheSize)
         {
-            ClosePage(_pages.Last!.Value.Page);
-            _pages.RemoveLast();
+            var oldest = _pages.Last!;
+            if (oldest.Value.Index == _focusedField?.Page) oldest = oldest.Previous!;
+            ClosePage(oldest.Value.Page);
+            _pages.Remove(oldest);
         }
         return page;
     }
@@ -254,6 +248,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
 
     private void EvictPage(int index)
     {
+        if (_focusedField?.Page == index) CommitForm();
         for (var node = _pages.First; node is not null; node = node.Next)
         {
             if (node.Value.Index == index)
@@ -744,7 +739,8 @@ public sealed unsafe partial class PdfDocument : IDisposable
                 SourceIndexMap = map,
                 PrebuiltLines = orderedLines,
                 Links = [.. links],
-                Annotations = ReadAnnotations(index, page, transform),
+                Annotations = ReadAnnotations(index, page, transform, out var fields),
+                Fields = fields,
                 Transform = transform,
             };
         }
@@ -825,9 +821,10 @@ public sealed unsafe partial class PdfDocument : IDisposable
         }
     }
 
-    private static PdfAnnotation[] ReadAnnotations(int index, IntPtr page, PageTransform transform)
+    private PdfAnnotation[] ReadAnnotations(int index, IntPtr page, PageTransform transform, out FormField[] fields)
     {
         var result = new List<PdfAnnotation>();
+        List<FormField>? widgets = null;
         int count = Native.FPDFPage_GetAnnotCount(page);
         for (int i = 0; i < count; i++)
         {
@@ -836,12 +833,15 @@ public sealed unsafe partial class PdfDocument : IDisposable
             try
             {
                 if (ReadAnnotation(index, i, annot, transform) is { } annotation) result.Add(annotation);
+                else if (_form != IntPtr.Zero && Native.FPDFAnnot_GetSubtype(annot) == Native.FPDF_ANNOT_WIDGET
+                    && ReadField(index, annot, transform) is { } field) (widgets ??= []).Add(field);
             }
             finally
             {
                 Native.FPDFPage_CloseAnnot(annot);
             }
         }
+        fields = widgets?.ToArray() ?? [];
         return [.. result];
     }
 
@@ -1520,6 +1520,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
         return PdfWorker.Run(() =>
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            CommitForm();
             string temp = path + ".recto-tmp";
             try
             {
@@ -1601,8 +1602,17 @@ public sealed unsafe partial class PdfDocument : IDisposable
     private void TrimPageCache()
     {
         if (_disposed || _pages.Count == 0) return;
-        foreach (var (_, page) in _pages) ClosePage(page);
-        _pages.Clear();
+        // Closing a page tears down its live form editor, including the selection and undo stack.
+        for (var node = _pages.Last; node is not null;)
+        {
+            var previous = node.Previous;
+            if (node.Value.Index != _focusedField?.Page)
+            {
+                ClosePage(node.Value.Page);
+                _pages.Remove(node);
+            }
+            node = previous;
+        }
     }
 
     public void Dispose()
@@ -1616,10 +1626,7 @@ public sealed unsafe partial class PdfDocument : IDisposable
             PdfWorker.UnregisterIdleTrim(_trimPageCache);
             foreach (var (_, page) in _pages) ClosePage(page);
             _pages.Clear();
-            if (_form != IntPtr.Zero) Native.FPDFDOC_ExitFormFillEnvironment(_form);
-            _form = IntPtr.Zero;
-            NativeMemory.Free(_formInfo);
-            _formInfo = null;
+            DisposeForms();
             Native.FPDF_CloseDocument(_handle);
             _handle = IntPtr.Zero;
             NativeMemory.Free(_buffer);
