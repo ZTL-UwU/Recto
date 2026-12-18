@@ -555,6 +555,12 @@
   <data name="EditedSubtitle" xml:space="preserve">
     <value>Modifié</value>
   </data>
+  <data name="PageTotal" xml:space="preserve">
+    <value>/ {0}</value>
+  </data>
+  <data name="GoToPageInputName" xml:space="preserve">
+    <value>Aller à la page</value>
+  </data>
   <data name="AnnotationsChangeFailedTitle" xml:space="preserve">
     <value>Impossible de modifier les annotations</value>
   </data>
@@ -924,6 +930,9 @@
   </data>
   <data name="ShortcutEnds" xml:space="preserve">
     <value>Début / fin du document</value>
+  </data>
+  <data name="ShortcutGoToPage" xml:space="preserve">
+    <value>Aller à la page</value>
   </data>
   <data name="ShortcutSidebar" xml:space="preserve">
     <value>Afficher ou masquer le volet latéral</value>
