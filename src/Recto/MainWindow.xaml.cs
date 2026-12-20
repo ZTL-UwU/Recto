@@ -2006,7 +2006,8 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void ListSearchResults(List<SearchItem> pending, int start)
     {
-        if (_searchResultsStale) ClearSearchResults();
+        // Replacing results as the query is refined continues the same search.
+        if (_searchResultsStale) ClearSearchResults(endSearch: false);
         if (pending.Count == 0) return;
         int first = _searchItems.Count;
         _searchItems.AddRange(pending);
@@ -2118,13 +2119,13 @@ public sealed partial class MainWindow : Window
         if (_document is not null && !AppState.Preferences.SidebarOpen && _sidebarOpen) SetSidebarOpen(false, persist: false);
     }
 
-    private void ClearSearchResults()
+    private void ClearSearchResults(bool endSearch = true)
     {
         _searchItems.Clear();
         _searchIndex = -1;
         _searchResultAtTop = false;
         _searchResultsStale = false;
-        Viewer.ClearSearch();
+        Viewer.ClearSearch(endSearch);
     }
 
     private void SelectSearchResult(int index)

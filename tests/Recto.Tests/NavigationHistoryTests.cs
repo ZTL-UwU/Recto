@@ -51,4 +51,70 @@ public sealed class NavigationHistoryTests
         Assert.Equal(3, steps);
         Assert.Equal(3, here);
     }
+
+    [Fact]
+    public void SearchAcrossPagedRows_GoesBackToBeforeTheFirstHit()
+    {
+        var history = new NavigationHistory<int>();
+        int row = 0;
+        // Only the current row can be located in the layout.
+        bool SamePlace(int a, int b) => a == row && b == row;
+        history.JumpToSearchHit(row, () => row = 3, SamePlace);
+        history.JumpToSearchHit(row, () => row = 7, SamePlace);
+
+        Assert.True(history.TryGoBack(row, out int place));
+        Assert.Equal(0, place);
+        Assert.False(history.CanGoBack);
+        Assert.True(history.TryGoForward(place, out place));
+        Assert.Equal(7, place);
+    }
+
+    [Fact]
+    public void EndSearch_NextSearchStartsAtThePreviousHit()
+    {
+        var history = new NavigationHistory<int>();
+        history.JumpToSearchHit(0, () => 3, (a, b) => a == b);
+        history.EndSearch();
+        history.JumpToSearchHit(3, () => 7, (a, b) => a == b);
+
+        Assert.True(history.TryGoBack(7, out int place));
+        Assert.Equal(3, place);
+        Assert.True(history.TryGoBack(place, out place));
+        Assert.Equal(0, place);
+    }
+
+    [Fact]
+    public void SearchAfterScrolling_GoesBackToWhereTheReaderScrolled()
+    {
+        var history = new NavigationHistory<int>();
+        history.JumpToSearchHit(0, () => 3, (a, b) => a == b);
+        history.JumpToSearchHit(4, () => 7, (a, b) => a == b);
+
+        Assert.True(history.TryGoBack(7, out int place));
+        Assert.Equal(4, place);
+    }
+
+    [Fact]
+    public void Reload_RemovesDeletedPagesInBothDirections()
+    {
+        var history = new NavigationHistory<int>();
+        // Visit 0, 8, 1, 9, 2, then go back twice to 1.
+        history.Record(0);
+        history.Record(8);
+        history.Record(1);
+        history.Record(9);
+        Assert.True(history.TryGoBack(2, out int place));
+        Assert.True(history.TryGoBack(place, out place));
+        Assert.Equal(1, place);
+
+        history.Reload(page => page >= 3);
+        Assert.True(history.TryGoBack(place, out place));
+        Assert.Equal(0, place);
+        Assert.False(history.CanGoBack);
+        Assert.True(history.TryGoForward(place, out place));
+        Assert.Equal(1, place);
+        Assert.True(history.TryGoForward(place, out place));
+        Assert.Equal(2, place);
+        Assert.False(history.CanGoForward);
+    }
 }

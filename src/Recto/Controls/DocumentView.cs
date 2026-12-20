@@ -92,8 +92,6 @@ public sealed partial class DocumentView : UserControl
     private readonly record struct ViewPlace(int Page, Point Offset, int Rotation);
     /// <summary>Where deliberate jumps (links, the outline, search hits) came from, for Back and Forward.</summary>
     private readonly NavigationHistory<ViewPlace> _history = new();
-    /// <summary>Where the last jump to a search hit went: the next one from there is part of the same jump.</summary>
-    private ViewPlace? _searchLanding;
     /// <summary>The content in view when pages were last realized, to tell a scroll from a jump.</summary>
     private Rect _lastVisible = Rect.Empty;
     /// <summary>Realizes the pages around the view once it has stopped jumping.</summary>
@@ -338,8 +336,8 @@ public sealed partial class DocumentView : UserControl
         _presentationTarget = null;
         _searchHits.Clear();
         _currentHit = null;
-        if (!keepHistory) _history.Clear();
-        _searchLanding = null;
+        if (keepHistory && document is not null) _history.Reload(place => place.Page >= document.PageCount);
+        else _history.Clear();
         ClearSelection();
         _document = document;
         _awaitingFirstPage = document is not null;
@@ -728,22 +726,16 @@ public sealed partial class DocumentView : UserControl
     private bool SamePlace(ViewPlace a, ViewPlace b) =>
         ContentPoint(a) is { } p && ContentPoint(b) is { } q && Math.Abs(p.X - q.X) < 2 && Math.Abs(p.Y - q.Y) < 2;
 
-    /// <summary>
-    /// Records a jump from <paramref name="from"/> for Back, if the view left it. Stepping on through search hits,
-    /// without moving the view meanwhile, is all one jump, from where the first hit was jumped to from.
-    /// </summary>
-    private void RecordJump(ViewPlace? from, bool toSearchHit = false)
+    /// <summary>Records a jump from <paramref name="from"/> for Back, if the view left it.</summary>
+    private void RecordJump(ViewPlace? from)
     {
-        if (from is not { } place || CurrentPlace() is not { } to || SamePlace(place, to)) return;
-        if (!(toSearchHit && _searchLanding is { } landing && SamePlace(place, landing))) _history.Record(place);
-        _searchLanding = toSearchHit ? to : null;
+        if (from is { } place && CurrentPlace() is { } to && !SamePlace(place, to)) _history.Record(place);
     }
 
     private void ShowPlace(ViewPlace place)
     {
         if (_document is null || place.Page >= _document.PageCount) return;
         _presentationTarget = null;
-        _searchLanding = null;
         BeginJump();
         try
         {
@@ -1236,8 +1228,9 @@ public sealed partial class DocumentView : UserControl
         foreach (var page in touched) UpdateOverlay(page, Overlays.Search);
     }
 
-    public void ClearSearch()
+    public void ClearSearch(bool endSearch)
     {
+        if (endSearch) _history.EndSearch();
         _searchHits.Clear();
         _currentHit = null;
         UpdateAllOverlays(Overlays.Search | Overlays.CurrentHit);
@@ -1252,8 +1245,11 @@ public sealed partial class DocumentView : UserControl
         var text = await GetTextAsync(hit.PageIndex);
         if (text is null || _currentHit != hit) return;
         var bounds = Union(text.Layout.SourceRangeRects(hit.CharIndex, hit.CharIndex + hit.Length));
-        EnsurePageVisible(hit.PageIndex, bounds);
-        RecordJump(from, toSearchHit: true);
+        _history.JumpToSearchHit(from, () =>
+        {
+            EnsurePageVisible(hit.PageIndex, bounds);
+            return CurrentPlace();
+        }, SamePlace);
         UpdateOverlay(hit.PageIndex, Overlays.CurrentHit);
     }
 
