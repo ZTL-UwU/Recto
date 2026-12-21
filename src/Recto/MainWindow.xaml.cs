@@ -472,7 +472,7 @@ public sealed partial class MainWindow : Window
         UpdateTitle();
         Root.UpdateLayout();
 
-        Viewer.SetDocument(document, existing);
+        Viewer.SetDocument(document, existing, keepHistory: reloading);
         // Before the previous document goes, if its sidebar wasn't filled yet.
         SavePendingThumbnail();
         if (previous is not null) ReleaseDocument(previous);
@@ -1549,7 +1549,7 @@ public sealed partial class MainWindow : Window
     private void OnThumbnailClick(object sender, ItemClickEventArgs e)
     {
         if (_syncingThumbnails || e.ClickedItem is not ThumbnailItem item) return;
-        Viewer.GoToPage(item.Index);
+        Viewer.JumpToPage(item.Index);
         Viewer.Focus(FocusState.Programmatic);
     }
 
@@ -2006,7 +2006,8 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void ListSearchResults(List<SearchItem> pending, int start)
     {
-        if (_searchResultsStale) ClearSearchResults();
+        // Replacing results as the query is refined continues the same search.
+        if (_searchResultsStale) ClearSearchResults(endSearch: false);
         if (pending.Count == 0) return;
         int first = _searchItems.Count;
         _searchItems.AddRange(pending);
@@ -2118,13 +2119,13 @@ public sealed partial class MainWindow : Window
         if (_document is not null && !AppState.Preferences.SidebarOpen && _sidebarOpen) SetSidebarOpen(false, persist: false);
     }
 
-    private void ClearSearchResults()
+    private void ClearSearchResults(bool endSearch = true)
     {
         _searchItems.Clear();
         _searchIndex = -1;
         _searchResultAtTop = false;
         _searchResultsStale = false;
-        Viewer.ClearSearch();
+        Viewer.ClearSearch(endSearch);
     }
 
     private void SelectSearchResult(int index)
@@ -2378,13 +2379,6 @@ public sealed partial class MainWindow : Window
             // Built on first open rather than via x:Load="False", which FindName doesn't realize on a Window.
             _settingsView = new SettingsPage { Visibility = Visibility.Collapsed };
             Grid.SetRow(_settingsView, 1);
-            // The mouse back button leaves Settings, as in other apps.
-            _settingsView.PointerPressed += (_, e) =>
-            {
-                if (!e.GetCurrentPoint(_settingsView).Properties.IsXButton1Pressed) return;
-                CloseSettings();
-                e.Handled = true;
-            };
             Root.Children.Insert(Root.Children.IndexOf(DocumentLayout) + 1, _settingsView);
         }
         _settingsView.Refresh();
@@ -2647,7 +2641,20 @@ public sealed partial class MainWindow : Window
             else if (_presenting) SetPresenting(false);
             else if (_fullscreen) SetFullscreen(false);
         }, false, () => _settingsOpen || _presenting || _fullscreen);
-        Add(VirtualKey.Left, VirtualKeyModifiers.Menu, CloseSettings, true, () => _settingsOpen);
+        // Back and forward, as in a browser.
+        Add(VirtualKey.Left, VirtualKeyModifiers.Menu, GoBack, true, () => _settingsOpen || _document is not null);
+        Add(VirtualKey.Right, VirtualKeyModifiers.Menu, Viewer.GoForward, true);
+        Add(VirtualKey.GoBack, None, GoBack, true, () => _settingsOpen || _document is not null);
+        Add(VirtualKey.GoForward, None, Viewer.GoForward, true);
+        // The mouse's back and forward buttons too, wherever in the window they're pressed.
+        Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
+        {
+            var properties = e.GetCurrentPoint(Root).Properties;
+            if (properties.IsXButton1Pressed) GoBack();
+            else if (properties.IsXButton2Pressed && !_settingsOpen) Viewer.GoForward();
+            else return;
+            e.Handled = true;
+        }), true);
 
         void Add(VirtualKey key, VirtualKeyModifiers modifiers, Action action, bool inTextBoxes, Func<bool>? canExecute = null)
         {
@@ -2669,6 +2676,13 @@ public sealed partial class MainWindow : Window
         static bool WorksWithoutDocument(VirtualKey key) =>
             key is VirtualKey.O or VirtualKey.N or VirtualKey.F or VirtualKey.F1 or (VirtualKey)191 or (VirtualKey)188
             || key == VirtualKey.W && !AppState.Preferences.RememberRecent;
+    }
+
+    /// <summary>Back leaves Settings, as in other apps, or goes back to where the document was before the last jump.</summary>
+    private void GoBack()
+    {
+        if (_settingsOpen) CloseSettings();
+        else Viewer.GoBack();
     }
 
     private async void FocusSearch()

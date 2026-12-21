@@ -925,6 +925,9 @@
   <data name="ShortcutEnds" xml:space="preserve">
     <value>Début / fin du document</value>
   </data>
+  <data name="ShortcutBackForward" xml:space="preserve">
+    <value>Précédent / suivant, avant ou après un saut vers un lien, une entrée du sommaire ou un résultat de recherche</value>
+  </data>
   <data name="ShortcutSidebar" xml:space="preserve">
     <value>Afficher ou masquer le volet latéral</value>
   </data>
