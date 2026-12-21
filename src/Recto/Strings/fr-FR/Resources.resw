@@ -935,7 +935,7 @@
     <value>Aller à la page</value>
   </data>
   <data name="ShortcutBackForward" xml:space="preserve">
-    <value>Précédent / suivant, avant ou après un saut vers un lien, une entrée du sommaire ou un résultat de recherche</value>
+    <value>Précédent / suivant, avant ou après un saut vers un lien, une entrée du sommaire, un résultat de recherche ou une page (Ctrl+L)</value>
   </data>
   <data name="ShortcutSidebar" xml:space="preserve">
     <value>Afficher ou masquer le volet latéral</value>

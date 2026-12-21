@@ -935,7 +935,7 @@
     <value>Go to page</value>
   </data>
   <data name="ShortcutBackForward" xml:space="preserve">
-    <value>Back / forward, to before or after a jump to a link, outline entry or search result</value>
+    <value>Back / forward, to before or after a jump to a link, outline entry, search result or page (Ctrl+L)</value>
   </data>
   <data name="ShortcutSidebar" xml:space="preserve">
     <value>Show or hide the sidebar</value>

@@ -142,7 +142,7 @@ public sealed partial class MainWindow
         if (document.FindPage(text) is { } page)
         {
             CloseGoToPage(refocusViewer: true);
-            Viewer.GoToPage(page);
+            Viewer.JumpToPage(page);
             return;
         }
         SetPageInputInvalid(true);

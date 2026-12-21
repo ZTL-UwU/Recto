@@ -936,7 +936,7 @@
     <value>转到页面</value>
   </data>
   <data name="ShortcutBackForward" xml:space="preserve">
-    <value>后退/前进，回到跳转到链接、目录项或搜索结果之前或之后的位置</value>
+    <value>后退/前进，回到跳转到链接、目录项、搜索结果或页面（Ctrl+L）之前或之后的位置</value>
   </data>
   <data name="ShortcutSidebar" xml:space="preserve">
     <value>显示或隐藏侧边栏</value>
