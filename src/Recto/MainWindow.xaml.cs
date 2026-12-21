@@ -439,6 +439,7 @@ public sealed partial class MainWindow : Window
     {
         var previous = _document;
         PersistPosition();
+        CloseGoToPage(refocusViewer: false);
         CancelSearch(clearText: !reloading);
         _annotationScanCts?.Cancel();
         // Its Save as… button is for an attachment of the document being replaced.
@@ -588,6 +589,7 @@ public sealed partial class MainWindow : Window
         if (_presenting) SetPresenting(false);
         if (_fullscreen) SetFullscreen(false);
         PersistPosition();
+        CloseGoToPage(refocusViewer: false);
         CancelSearch(clearText: true);
         _annotationScanCts?.Cancel();
         _watcher?.Dispose();
@@ -1079,7 +1081,11 @@ public sealed partial class MainWindow : Window
         var visibility = showingDocument ? Visibility.Visible : Visibility.Collapsed;
         ZoomButton.Visibility = visibility;
         AnnotateToggle.Visibility = visibility;
-        if (!showingDocument) SetAnnotateOpen(false);
+        if (!showingDocument)
+        {
+            CloseGoToPage(refocusViewer: false);
+            SetAnnotateOpen(false);
+        }
         AppTitleBar.IsPaneToggleButtonVisible = showingDocument && !IsSearchOpen;
         AppTitleBar.IsBackButtonVisible = _settingsOpen || showingDocument && IsSearchOpen;
     }
@@ -2606,6 +2612,7 @@ public sealed partial class MainWindow : Window
         Add(VirtualKey.P, Ctrl, () => HandlePrint(this, new RoutedEventArgs()), true);
         Add(VirtualKey.P, Ctrl | Shift, () => _ = PrintWithSystemDialogAsync(), true);
         Add(VirtualKey.F, Ctrl, FocusSearch, true);
+        Add(VirtualKey.L, Ctrl, FocusGoToPage, true);
         Add(VirtualKey.F3, None, () => MoveSearch(+1), true);
         Add(VirtualKey.F3, Shift, () => MoveSearch(-1), true);
         Add(VirtualKey.G, Ctrl, () => MoveSearch(+1), true);

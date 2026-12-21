@@ -220,6 +220,37 @@ public sealed unsafe partial class PdfDocument : IDisposable
         return label ?? (index + 1).ToString(CultureInfo.CurrentCulture);
     }
 
+    /// <summary>
+    /// Resolves a page entered by the user to its 0-based index, or <see langword="null"/> if none matches.
+    /// Matches custom page labels first (exact, then case-insensitive), then falls back to a 1-based physical
+    /// page number (with an optional leading <c>#</c> to address physical pages when labels overlap).
+    /// Call <see cref="EnsurePageLabelsAsync"/> first so every page's label has been read.
+    /// </summary>
+    public int? FindPage(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input) || PageCount == 0) return null;
+        var query = input.AsSpan().Trim();
+        if (query.IsEmpty) return null;
+
+        int? insensitiveMatch = null;
+        for (int i = 0; i < PageLabels.Length; i++)
+        {
+            if (PageLabels[i] is not { } label) continue;
+            var span = label.AsSpan().Trim();
+            if (span.Equals(query, StringComparison.Ordinal)) return i;
+            if (insensitiveMatch is null && span.Equals(query, StringComparison.OrdinalIgnoreCase))
+                insensitiveMatch = i;
+        }
+        if (insensitiveMatch is not null) return insensitiveMatch;
+
+        var number = query[0] == '#' ? query[1..] : query;
+        if (int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out int page)
+            && page >= 1 && page <= PageCount)
+            return page - 1;
+
+        return null;
+    }
+
     // ---------------------------------------------------------------- page handles
 
     private IntPtr GetPage(int index)
