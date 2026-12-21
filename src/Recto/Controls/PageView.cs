@@ -84,6 +84,8 @@ internal sealed partial class PageView : Canvas
     private readonly List<IDisposable> _deferredDispose = [];
     /// <summary>An annotation being moved, which is drawn over the page meanwhile.</summary>
     private PdfAnnotation? _leftOut;
+    private Image? _field;
+    private CancellationTokenSource? _fieldCts;
 
     public PageView(PdfDocument document, int pageIndex, bool framed)
     {
@@ -259,11 +261,62 @@ internal sealed partial class PageView : Canvas
 
     public void Invalidate()
     {
+        ClearField(keepUntilRedrawn: PageRotation == _renderedRotation);
         _version++;
         _baseScale = 0;
         CancelPendingTiles();
         _staleTiles.UnionWith(_tileImages.Keys);
         if (_previousTiles.Count > 0) _previousStale = true;
+    }
+
+    /// <summary>Repaint just the active editor above the base image and any zoom tiles.</summary>
+    public bool RefreshField(Rect bounds)
+    {
+        if (_baseScale <= 0 || _leftOut is not null || _framePixelScale <= 0) return false;
+        var rect = ToView(bounds);
+        double pixel = _framePixelScale;
+        int x = (int)Math.Floor(Math.Max(0, rect.Left) * pixel), y = (int)Math.Floor(Math.Max(0, rect.Top) * pixel);
+        int w = (int)Math.Ceiling(Math.Min(Width, rect.Right) * pixel) - x;
+        int h = (int)Math.Ceiling(Math.Min(Height, rect.Bottom) * pixel) - y;
+        if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || (long)w * h > PdfDocument.MaxFieldPixels) return false;
+        _fieldCts?.Cancel();
+        _fieldCts = new CancellationTokenSource();
+        DrawField(new RectInt32(x, y, w, h), pixel, _fieldCts.Token);
+        return true;
+    }
+
+    private async void DrawField(RectInt32 region, double pixel, CancellationToken token)
+    {
+        try
+        {
+            using var buffer = await _document.RenderFieldAsync(PageIndex, LayoutScale * pixel, PageRotation, region, _renderedInverted, token);
+            if (buffer is null || token.IsCancellationRequested) return;
+            if (_field is null)
+            {
+                _field = new Image { Stretch = Stretch.Fill, IsHitTestVisible = false };
+                _content.Children.Insert(_content.Children.IndexOf(_overlay), _field);
+            }
+            SetLeft(_field, region.X / pixel);
+            SetTop(_field, region.Y / pixel);
+            _field.Width = region.Width / pixel;
+            _field.Height = region.Height / pixel;
+            var bitmap = ToBitmap(buffer, _field.Source as WriteableBitmap);
+            if (_field.Source != bitmap) _field.Source = bitmap;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or InvalidDataException or COMException)
+        {
+        }
+    }
+
+    private void ClearField(bool keepUntilRedrawn = false)
+    {
+        _fieldCts?.Cancel();
+        _fieldCts = null;
+        if (_field is not { } image) return;
+        // On blur the page under the editor still shows the previous value.
+        if (keepUntilRedrawn) CallWhenRedrawn(() => _content.Children.Remove(image));
+        else _content.Children.Remove(image);
+        _field = null;
     }
 
     /// <summary>Draws the page without <paramref name="annotation"/> from now on, or with all of them again if it's null.</summary>
@@ -288,6 +341,7 @@ internal sealed partial class PageView : Canvas
     {
         if (Math.Abs(pixelScale - _framePixelScale) > 1e-6)
         {
+            ClearField();
             _framePixelScale = pixelScale;
             UpdateFrame();
         }
@@ -1037,6 +1091,7 @@ internal sealed partial class PageView : Canvas
 
     public void Release()
     {
+        ClearField();
         _baseCts?.Cancel();
         DiscardHeldBase();
         ClearTiles();
@@ -1045,9 +1100,10 @@ internal sealed partial class PageView : Canvas
         _whenRedrawn.Clear();
     }
 
-    internal static WriteableBitmap ToBitmap(PixelBuffer buffer)
+    internal static WriteableBitmap ToBitmap(PixelBuffer buffer, WriteableBitmap? bitmap = null)
     {
-        var bitmap = new WriteableBitmap(buffer.Width, buffer.Height);
+        if (bitmap is null || bitmap.PixelWidth != buffer.Width || bitmap.PixelHeight != buffer.Height)
+            bitmap = new WriteableBitmap(buffer.Width, buffer.Height);
         using (var stream = bitmap.PixelBuffer.AsStream()) stream.Write(buffer.Span);
         bitmap.Invalidate();
         return bitmap;

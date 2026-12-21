@@ -203,6 +203,7 @@ public sealed partial class DocumentView : UserControl
         _host.PointerReleased += OnPointerReleased;
         _host.PointerCaptureLost += (_, e) =>
         {
+            if (e.Pointer.PointerId == _formPointer) EndFormPress(e);
             if (e.Pointer.PointerId == _gesturePointer) FinishToolGesture();
             // Lost before it was released (a release lets go first, then follows the link), so it won't be followed.
             if (_pointerDown) DiscardLinkTarget();
@@ -212,6 +213,7 @@ public sealed partial class DocumentView : UserControl
         };
         _host.PointerExited += (_, _) => { if (!_pointerDown && !_middleScroll) { SetStatus(null); SetCursor(InputSystemCursorShape.Arrow); } };
         _host.RightTapped += OnRightTapped;
+        _host.PointerWheelChanged += OnFormWheel;
         AddHandler(PreviewKeyDownEvent, new KeyEventHandler(OnPreviewKeyDown), true);
         AddHandler(KeyUpEvent, new KeyEventHandler(OnKeyUp), true);
         AddHandler(PointerWheelChangedEvent, new PointerEventHandler(OnPointerWheelChanged), true);
@@ -308,13 +310,14 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Whether an open note or text box has text that isn't in the document yet.</summary>
     public bool HasDrafts => _noteEdits.Any(e => e.IsChanged) || _textEdit is { IsChanged: true };
     /// <summary>Whether a draft, or a drawing still being written, isn't in the document yet.</summary>
-    public bool HasPendingEdits => HasDrafts || !_drawingEdits.IsCompleted;
+    public bool HasPendingEdits => HasDrafts || !_drawingEdits.IsCompleted || HasFormDraft || !_formCommit.IsCompleted;
     /// <summary>Changes whenever an open note's or text box's text does or a drawing edit starts, to tell whether anything was done since it was last read.</summary>
     public int DraftVersion { get; private set; }
 
     /// <param name="keepHistory">Back and Forward still go where they did: the same document was reloaded.</param>
     public void SetDocument(PdfDocument? document, RecentDocument? restore = null, bool keepHistory = false)
     {
+        SwitchFormDocument(document);
         StopMiddleScroll();
         StopAutoScroll();
         StopKeyScroll();
@@ -972,6 +975,7 @@ public sealed partial class DocumentView : UserControl
     /// <summary>What <see cref="RemoveView"/> does for a page leaving the view, for one that's no longer in <see cref="_views"/>.</summary>
     private void LeaveView(int index)
     {
+        if (_activeField?.Page == index && !_views.ContainsKey(index)) _ = CommitFormEditAsync();
         if (_stroke?.Page == index || _move?.Annotation.PageIndex == index) AbandonGestures();
         if (!_views.ContainsKey(index) && _textLoading.Remove(index, out var loading)) loading.Cts.Cancel();
     }
@@ -1063,6 +1067,7 @@ public sealed partial class DocumentView : UserControl
             if (value)
             {
                 SetTool(AnnotationTool.None, _toolColor, _toolSize);
+                _ = CommitFormEditAsync();
                 _ = CommitTextEditAsync();
                 Deselect();
                 HideFrame();
@@ -1422,6 +1427,7 @@ public sealed partial class DocumentView : UserControl
         // In paged modes the scroll offset often stays the same, so no ViewChanged will follow.
         if (realize) UpdateRealization(true);
         PlaceOverlays();
+        PlaceFormInput();
     }
 
     private double FitWidthZoom()
@@ -1823,6 +1829,7 @@ public sealed partial class DocumentView : UserControl
     private void RemoveView(int index)
     {
         if (!_views.Remove(index, out var view)) return;
+        if (_activeField?.Page == index) _ = CommitFormEditAsync();
         if (_stroke?.Page == index || _move?.Annotation.PageIndex == index) AbandonGestures();
         view.Release();
         if (_textLoading.Remove(index, out var loading)) loading.Cts.Cancel();
@@ -2072,17 +2079,19 @@ public sealed partial class DocumentView : UserControl
         if (!string.IsNullOrEmpty(text)) CopyText(text);
     }
 
-    private static void CopyText(string text)
+    private static bool CopyText(string text)
     {
         var package = new DataPackage();
         package.SetText(text);
         try
         {
             Clipboard.SetContent(package);
+            return true;
         }
         catch (System.Runtime.InteropServices.COMException)
         {
             // Another app has the clipboard open (CLIPBRD_E_CANT_OPEN). Nothing is copied, and copying again works once it's done.
+            return false;
         }
     }
 
@@ -2192,6 +2201,8 @@ public sealed partial class DocumentView : UserControl
         // Presses hit the pages under held ones, so those show first.
         ReleaseHeld();
         bool typing = _textEdit is not null;
+        if (!typing && !_middleScroll && !_presentation && Tool == AnnotationTool.None && StartFormPress(e)) return;
+        _ = CommitFormEditAsync();
         Focus(FocusState.Pointer);
         // OnMiddleScrollPointerPressed ends middle-click scrolling instead.
         if (_middleScroll) return;
@@ -2290,6 +2301,11 @@ public sealed partial class DocumentView : UserControl
     {
         if (_middleScroll) return;
         var point = e.GetCurrentPoint(_host);
+        if (_formPointer is not null)
+        {
+            MoveFormPress(e, point.Position);
+            return;
+        }
         if (point.PointerDeviceType == PointerDeviceType.Touch || _presentation) return;
         if (ContinueToolGesture(e, point.Position)) return;
         if (Tool != AnnotationTool.None)
@@ -2331,7 +2347,13 @@ public sealed partial class DocumentView : UserControl
         if (HitPage(point.Position) is { } h)
         {
             var under = AnnotationAt(h.Page, h.Display);
-            if (ClickableLinkAt(h.Page, h.Display, under) is { } link)
+            if (_formInvalidated is not null && FieldAt(h.Page, h.Display) is { } field)
+            {
+                cursor = field.Editable ? InputSystemCursorShape.IBeam : InputSystemCursorShape.Hand;
+                if (_activeField == field && field.Kind is FieldKind.ComboBox or FieldKind.ListBox)
+                    SendFormInput(FormInput.Move, h.Display, Modifiers(e.KeyModifiers));
+            }
+            else if (ClickableLinkAt(h.Page, h.Display, under) is { } link)
             {
                 cursor = InputSystemCursorShape.Hand;
                 status = link.Destination.Uri is { } uri
@@ -2446,6 +2468,7 @@ public sealed partial class DocumentView : UserControl
             return;
         }
         // A press inside a text box being typed is for its text.
+        if (e.Pointer.PointerId == _formPointer) return;
         if (_textEdit is { } edit && IsInside(e.OriginalSource as DependencyObject, edit.Box)) return;
         // Presses on the pages focus the view already; the margins and scroll bars around them do too, so keys scroll it.
         if (_document is not null) Focus(FocusState.Pointer);
@@ -2606,6 +2629,13 @@ public sealed partial class DocumentView : UserControl
 
     private void OnPointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (_formPointer == e.Pointer.PointerId)
+        {
+            EndFormPress(e);
+            _host.ReleasePointerCapture(e.Pointer);
+            e.Handled = true;
+            return;
+        }
         if (_gesturePointer is { } gesture && gesture != e.Pointer.PointerId) return;
         if (FinishToolGesture())
         {
@@ -2836,6 +2866,7 @@ public sealed partial class DocumentView : UserControl
 
     private void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        if (e.Handled && FormWheelTarget(e) is not null) return;
         if (_scrollBarsDeferred && _document is not null) EnableScrollBars();
         _presentationTarget = null;
         if ((e.KeyModifiers & VirtualKeyModifiers.Control) == 0)
@@ -3002,6 +3033,8 @@ public sealed partial class DocumentView : UserControl
 
     private void OnKeyUp(object sender, KeyRoutedEventArgs e)
     {
+        if (_formBox is not null && e.OriginalSource as TextBox == _formBox && !_composing)
+            SendFormInput(FormInput.KeyUp, key: e.Key, flags: KeyModifiers());
         if (e.Key == _keyScrollKey) StopKeyScroll();
     }
 
@@ -3023,7 +3056,7 @@ public sealed partial class DocumentView : UserControl
                 return;
             }
         }
-        if (_document is null || e.OriginalSource is TextBox) return;
+        if (_document is null || HandleFormKey(e) || e.OriginalSource is TextBox) return;
         bool ctrl = IsKeyDown(VirtualKey.Control);
         bool shift = IsKeyDown(VirtualKey.Shift);
         bool alt = IsKeyDown(VirtualKey.Menu);
@@ -3480,6 +3513,7 @@ public sealed partial class DocumentView : UserControl
     /// </summary>
     public async Task CommitPendingEditsAsync()
     {
+        await CommitFormEditAsync();
         // Waits for the drawing edits before it too; one that failed doesn't stop the rest.
         await CommitTextEditAsync().ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
         foreach (var edit in _noteEdits.ToList()) await CommitNoteAsync(edit);

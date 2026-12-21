@@ -191,7 +191,8 @@ public sealed partial class MainWindow : Window
         Viewer.ZoomChanged += (_, _) => UpdateZoomText();
         Viewer.ViewSettingsChanged += (_, _) => OnViewSettingsChanged();
         Viewer.AnnotationsChanged += (_, page) => OnAnnotationsChanged(page);
-        Viewer.EditFailed += (_, message) => ShowMessage(Strings.Get("AnnotationsChangeFailedTitle"), message, InfoBarSeverity.Error);
+        Viewer.FormEdited += (_, _) => UpdateTitle();
+        Viewer.EditFailed += (_, message) => ShowMessage(Strings.Get("EditFailedTitle"), message, InfoBarSeverity.Error);
         Viewer.SearchRequested += async (_, _) => await SearchForSelectionAsync();
         Viewer.FirstPageShown += (_, _) => OnFirstPageShown();
         SetupAnnotateBar();
@@ -1095,9 +1096,10 @@ public sealed partial class MainWindow : Window
         }
         string name = DisplayName(_document);
         AppTitleBar.Title = name;
-        AppTitleBar.Subtitle = _document.IsModified ? Strings.Get("EditedSubtitle") : "";
+        bool modified = _document.IsModified || Viewer.Document == _document && Viewer.HasFormDraft;
+        AppTitleBar.Subtitle = modified ? Strings.Get("EditedSubtitle") : "";
         AppTitleBar.InvalidateMeasure();
-        Title = $"{(_document.IsModified ? "• " : "")}{name} – Recto";
+        Title = $"{(modified ? "• " : "")}{name} – Recto";
     }
 
     private static string DisplayName(PdfDocument document)
@@ -2219,7 +2221,7 @@ public sealed partial class MainWindow : Window
         var document = _document;
         var picker = new FileSavePicker(AppWindow.Id)
         {
-            SuggestedFileName = Strings.Format(document.IsModified ? "AnnotatedFileName" : "CopyFileName", Path.GetFileNameWithoutExtension(document.FilePath)),
+            SuggestedFileName = Strings.Format(document.IsModified ? "EditedFileName" : "CopyFileName", Path.GetFileNameWithoutExtension(document.FilePath)),
             SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
         };
         // Next to the original, unless that's a temporary folder (such as an opened attachment's).
@@ -2270,6 +2272,8 @@ public sealed partial class MainWindow : Window
     {
         // One at a time: a second, asked for while the first waits for another window's dialog, would be dropped anyway.
         if (_document is null || _printDialog is not null) return;
+        await Viewer.CommitFormEditAsync();
+        if (_document is null || _printDialog is not null) return;
         var dialog = new PrintDialog(this, Root.XamlRoot, _document, DisplayName(_document), Viewer.CurrentPage);
         // The document stays as it is until the dialog closes, and through the Windows dialog it can hand over to.
         _printing++;
@@ -2297,6 +2301,7 @@ public sealed partial class MainWindow : Window
 
     private async Task PrintWithSystemDialogAsync()
     {
+        await Viewer.CommitFormEditAsync();
         if (_document is null) return;
         // The document stays as it is until the job has been sent: the dialog renders its pages until then.
         _printing++;

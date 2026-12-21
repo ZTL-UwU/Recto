@@ -25,7 +25,8 @@ internal static class TestPdf
     /// </param>
     /// <param name="rotate">The /Rotate of every page.</param>
     /// <param name="catalog">More entries for the document catalog, such as <c>/PageLabels</c>.</param>
-    public static byte[] Create(int pages = 1, string mediaBox = "0 0 200 300", string? userPassword = null, string marker = "", string? text = null, string[]? annots = null, int rotate = 0, string catalog = "")
+    /// <param name="extraObjects">Indirect objects after the pages, optional text and annotation appearance.</param>
+    public static byte[] Create(int pages = 1, string mediaBox = "0 0 200 300", string? userPassword = null, string marker = "", string? text = null, string[]? annots = null, int rotate = 0, string catalog = "", string[]? extraObjects = null)
     {
         var objects = new List<string>
         {
@@ -53,6 +54,7 @@ internal static class TestPdf
             objects.Add($"<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {Square.Length} >>\nstream\n{Square}\nendstream");
         }
 
+        if (extraObjects is not null) objects.AddRange(extraObjects);
         string trailerExtra = "";
         if (userPassword is not null)
         {

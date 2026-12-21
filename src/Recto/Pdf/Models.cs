@@ -185,6 +185,7 @@ public sealed class PageText
     public required Rect[] Boxes { get; init; }
     public required PdfLink[] Links { get; init; }
     public required PdfAnnotation[] Annotations { get; init; }
+    internal FormField[] Fields { get; init; } = [];
     public required PageTransform Transform { get; init; }
 
     /// <summary>

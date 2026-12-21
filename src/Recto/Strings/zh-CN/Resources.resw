@@ -556,8 +556,14 @@
   <data name="EditedSubtitle" xml:space="preserve">
     <value>已编辑</value>
   </data>
-  <data name="AnnotationsChangeFailedTitle" xml:space="preserve">
-    <value>无法更改批注</value>
+  <data name="FormField" xml:space="preserve">
+    <value>表单域</value>
+  </data>
+  <data name="FormEditFailed" xml:space="preserve">
+    <value>无法更改表单域。</value>
+  </data>
+  <data name="EditFailedTitle" xml:space="preserve">
+    <value>无法进行更改</value>
   </data>
   <data name="FileNotFoundTitle" xml:space="preserve">
     <value>找不到文件</value>
@@ -575,7 +581,7 @@
     <value>出现问题</value>
   </data>
   <data name="UnexpectedErrorMessage" xml:space="preserve">
-    <value>Recto 遇到了意外问题。如果某些功能无法使用，请保存批注并重启 Recto。详细信息见 {0}。</value>
+    <value>Recto 遇到了意外问题。如果某些功能无法使用，请保存更改并重启 Recto。详细信息见 {0}。</value>
   </data>
   <data name="ReloadFailedTitle" xml:space="preserve">
     <value>无法重新加载文档</value>
@@ -587,13 +593,13 @@
     <value>文档已在磁盘上更改</value>
   </data>
   <data name="ChangedOnDiskMessage" xml:space="preserve">
-    <value>重新加载将丢弃未保存的批注。</value>
+    <value>重新加载将丢弃未保存的更改。</value>
   </data>
   <data name="SaveChangesTitle" xml:space="preserve">
     <value>将更改保存到副本？</value>
   </data>
   <data name="SaveChangesMessage" xml:space="preserve">
-    <value>“{0}”有未保存的批注。如果不保存副本，这些批注将会丢失。</value>
+    <value>“{0}”有未保存的更改。如果不保存副本，这些更改将会丢失。</value>
   </data>
   <data name="SaveCopyButton" xml:space="preserve">
     <value>保存副本</value>
@@ -637,8 +643,8 @@
   <data name="SaveDocumentChanged" xml:space="preserve">
     <value>在你选择保存位置时，文档发生了更改。未保存任何内容。</value>
   </data>
-  <data name="AnnotatedFileName" xml:space="preserve">
-    <value>{0}（已批注）</value>
+  <data name="EditedFileName" xml:space="preserve">
+    <value>{0}（已编辑）</value>
   </data>
   <data name="CopyFileName" xml:space="preserve">
     <value>{0}（副本）</value>

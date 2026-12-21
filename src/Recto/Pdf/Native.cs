@@ -115,12 +115,7 @@ internal static unsafe partial class Native
     /// <summary>Draws a page onto a GDI device context, such as a printer's, as vector output where it can.</summary>
     [LibraryImport(Lib)] public static partial void FPDF_RenderPage(IntPtr dc, IntPtr page, int startX, int startY, int sizeX, int sizeY, int rotate, int flags);
 
-    /// <summary>
-    /// Size of the zeroed block passed as FPDF_FORMFILLINFO. Only <c>version</c> is set; every
-    /// callback stays null, which PDFium checks before calling. Generously larger than the struct.
-    /// </summary>
-    public const int FormFillInfoSize = 512;
-    [LibraryImport(Lib)] public static partial IntPtr FPDFDOC_InitFormFillEnvironment(IntPtr document, void* formInfo);
+    [LibraryImport(Lib)] public static partial IntPtr FPDFDOC_InitFormFillEnvironment(IntPtr document, FPDF_FORMFILLINFO* formInfo);
     [LibraryImport(Lib)] public static partial void FPDFDOC_ExitFormFillEnvironment(IntPtr form);
     [LibraryImport(Lib)] public static partial void FORM_OnAfterLoadPage(IntPtr page, IntPtr form);
     [LibraryImport(Lib)] public static partial void FORM_OnBeforeClosePage(IntPtr page, IntPtr form);
@@ -222,6 +217,15 @@ internal static unsafe partial class Native
         }
         var buffer = new byte[size];
         fixed (byte* p = buffer) call(handle, index, p, size);
+        return DecodeUtf16(buffer.AsSpan(0, (int)size - 2), exact);
+    }
+
+    public static string ReadUtf16(IntPtr handle, IntPtr page, delegate*<IntPtr, IntPtr, void*, uint, uint> call, bool exact = false)
+    {
+        uint size = call(handle, page, null, 0);
+        if (size <= 2 || size > MaxStringBytes) return string.Empty;
+        var buffer = new byte[size];
+        fixed (byte* p = buffer) call(handle, page, p, size);
         return DecodeUtf16(buffer.AsSpan(0, (int)size - 2), exact);
     }
 
